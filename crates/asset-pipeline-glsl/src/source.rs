@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     fs,
-    path::{Path, PathBuf},
+    path::{Component, Path, PathBuf},
 };
 
 use anyhow::{Context, bail, ensure};
@@ -115,7 +115,16 @@ impl Shader {
                     .strip_prefix('"')
                     .and_then(|s| s.strip_suffix('"'));
                 let name = name
-                    .filter(|s| !s.is_empty() && !s.contains('"') && Path::new(s).is_relative())
+                    .filter(|name| {
+                        // Windows rooted and drive-relative paths can both replace the parent.
+                        !name.contains('"')
+                            && matches!(
+                                Path::new(name).components().next(),
+                                Some(
+                                    Component::Normal(_) | Component::CurDir | Component::ParentDir
+                                )
+                            )
+                    })
                     .with_context(|| {
                         format!("{path:?}:{number}: expected #include \"relative/path.glsl\"")
                     })?;
@@ -211,7 +220,17 @@ mod tests {
 
         let dir = tempfile::tempdir()?;
         let root = dir.path().join("main.fs");
-        for invalid in ["#include <file>", "#include FILE", "#include \"/file\""] {
+        for invalid in [
+            "#include <file>",
+            "#include FILE",
+            "#include \"/file\"",
+            #[cfg(windows)]
+            r#"#include "\file""#,
+            #[cfg(windows)]
+            r#"#include "C:file""#,
+            #[cfg(windows)]
+            r#"#include "C:\file""#,
+        ] {
             fs::write(&root, invalid)?;
             assert!(
                 resolve(&root, &[])
