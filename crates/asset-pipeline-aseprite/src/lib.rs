@@ -6,7 +6,7 @@ use std::{
 };
 
 use anyhow::{Context as _, bail};
-use aseprite::{AsepriteFile, Tag};
+use aseprite::{AsepriteFile, CelKind, ColorMode, LayerKind, LayerRef, Pixels, Tag};
 use asset_pipeline_core::{Report, publish, validate_paths};
 use resvg::{
     tiny_skia::{self, PixmapPaint},
@@ -125,6 +125,33 @@ fn ase_read_sprites(
     Ok(())
 }
 
+// A linked cel shares only the source pixels. Its own position belongs to the
+// current frame. The dependency's resolve_cel follows just one link.
+fn linked_pixels(
+    ase: &AsepriteFile,
+    layer: LayerRef,
+    mut source_frame: usize,
+) -> anyhow::Result<Option<&Pixels>> {
+    // Following more links than there are frames would revisit a cel.
+    for _ in ase.frames() {
+        let source = ase
+            .cel(layer, source_frame)
+            .with_context(|| format!("Missing source cel at frame {source_frame}"))?;
+
+        match &source.kind {
+            CelKind::Linked {
+                source_frame: next, ..
+            } => source_frame = *next,
+            CelKind::Raw { pixels, .. } | CelKind::Compressed { pixels, .. } => {
+                return Ok((ase.color_mode() == ColorMode::Rgba).then_some(pixels));
+            }
+            _ => return Ok(None),
+        }
+    }
+
+    bail!("Cyclic cel link at frame {source_frame}")
+}
+
 fn read_frame(
     ase: &AsepriteFile,
     name: &str,
@@ -140,22 +167,38 @@ fn read_frame(
             .layer_ref(layer_index)
             .with_context(|| format!("Ase does not contain layer with index {layer_index}"))?;
 
-        let cel = ase.cel(layer, frame_index).with_context(|| {
-            format!("Ase does not contain cel for layer {layer_index} and frame {frame_index}")
-        })?;
+        let Some(cel) = ase.cel(layer, frame_index) else {
+            continue;
+        };
 
-        let (pixels, x, y) = match cel.kind {
-            aseprite::CelKind::Raw { ref pixels, x, y } => (pixels, x, y),
-            aseprite::CelKind::Compressed {
+        let image = match cel.kind {
+            CelKind::Raw { ref pixels, x, y }
+            | CelKind::Compressed {
                 ref pixels, x, y, ..
-            } => (pixels, x, y),
-            _ => {
-                warnings.push(format!(
-                    "{name}: cel at layer {} and frame {} has unsupported kind",
-                    layer_meta.name, frame_index
-                ));
-                continue;
-            }
+            } => Some((pixels, x, y)),
+            CelKind::Linked { source_frame, x, y } => linked_pixels(ase, layer, source_frame)
+                .with_context(|| {
+                    format!(
+                        "Resolving linked cel on layer {:?} at frame {frame_index}",
+                        layer_meta.name
+                    )
+                })?
+                .map(|pixels| (pixels, x, y)),
+            _ => None,
+        };
+
+        let Some((pixels, x, y)) = image else {
+            let feature = match (&layer_meta.kind, &cel.kind) {
+                (LayerKind::Tilemap { .. }, _) | (_, CelKind::Tilemap { .. }) => "tilemap cel",
+                (_, CelKind::Linked { .. }) => "linked cel target",
+                _ => "cel kind",
+            };
+
+            warnings.push(format!(
+                "{name}: unsupported {feature} on layer {} at frame {frame_index}",
+                layer_meta.name
+            ));
+            continue;
         };
 
         // TODO: sort by z-order
@@ -260,9 +303,116 @@ struct AtlasFrame {
 
 #[cfg(test)]
 mod tests {
-    use std::path::Path;
+    use std::{collections::BTreeMap, path::Path};
 
-    use super::export_atlas;
+    use aseprite::{AsepriteFile, ColorMode, LinkedCelOptions, Pixels};
+
+    use super::{Sprite, ase_read_sprites, export_atlas, linked_pixels};
+
+    fn render(ase: AsepriteFile) -> anyhow::Result<(Vec<Sprite>, Vec<String>)> {
+        let mut sprites = Vec::new();
+        let mut warnings = Vec::new();
+
+        ase_read_sprites(
+            ase,
+            "demo",
+            &mut sprites,
+            &mut BTreeMap::new(),
+            &mut warnings,
+        )?;
+
+        Ok((sprites, warnings))
+    }
+
+    #[test]
+    fn linked_cels_keep_their_own_position_and_duration() -> anyhow::Result<()> {
+        // Aseprite 1.3.18.7 renders this chain as one red pixel at x = 0, 1, 2.
+        let mut ase = AsepriteFile::new(4, 1, ColorMode::Rgba);
+        let layer = ase.add_layer("dot");
+        let red = Pixels::new(vec![255, 0, 0, 255], 1, 1, ColorMode::Rgba)?;
+
+        ase.add_frame(75);
+        ase.set_cel(layer, 0, red, 0, 0)?;
+
+        for duration in [160, 210] {
+            let frame = ase.add_frame(duration);
+            let options = LinkedCelOptions {
+                x: frame as i16,
+                ..Default::default()
+            };
+            ase.set_linked_cel_with(layer, frame, frame - 1, options)?;
+        }
+
+        let (sprites, warnings) = render(ase)?;
+
+        assert!(warnings.is_empty());
+        assert_eq!(sprites.len(), 3);
+
+        for (frame, duration) in [75, 160, 210].into_iter().enumerate() {
+            let mut expected = [0; 16];
+            let offset = frame * 4;
+            expected[offset..offset + 4].copy_from_slice(&[255, 0, 0, 255]);
+            assert_eq!(sprites[frame].pixmap.data(), expected);
+            assert_eq!(sprites[frame].duration, duration);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn empty_cels_leave_other_layers_and_empty_frames_intact() -> anyhow::Result<()> {
+        let mut ase = AsepriteFile::new(1, 1, ColorMode::Rgba);
+        ase.add_layer("empty");
+        let layer = ase.add_layer("dot");
+        let red = Pixels::new(vec![255, 0, 0, 255], 1, 1, ColorMode::Rgba)?;
+
+        ase.add_frame(85);
+        ase.add_frame(130);
+        ase.set_raw_cel(layer, 0, red, 0, 0)?;
+
+        let (sprites, warnings) = render(ase)?;
+
+        assert!(warnings.is_empty());
+        assert_eq!(sprites.len(), 2);
+        assert_eq!(sprites[0].pixmap.data(), [255, 0, 0, 255]);
+        assert_eq!(sprites[1].pixmap.data(), [0; 4]);
+        assert_eq!(sprites[1].duration, 130);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_missing_and_cyclic_link_targets() -> anyhow::Result<()> {
+        let mut ase = AsepriteFile::new(1, 1, ColorMode::Rgba);
+        let layer = ase.add_layer("dot");
+        ase.add_frame(100);
+        ase.add_frame(100);
+        ase.set_linked_cel(layer, 1, 0)?;
+
+        let error = linked_pixels(&ase, layer, 0).unwrap_err();
+        assert!(error.to_string().contains("Missing source cel"));
+
+        ase.set_linked_cel(layer, 0, 1)?;
+        let error = linked_pixels(&ase, layer, 0).unwrap_err();
+        assert!(error.to_string().contains("Cyclic cel link"));
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_link_targets_warn_and_continue() -> anyhow::Result<()> {
+        let mut ase = AsepriteFile::new(1, 1, ColorMode::Rgba);
+        let layer = ase.add_tilemap_layer("tiles", 0);
+        ase.add_frame(100);
+        ase.add_frame(100);
+        ase.set_tilemap_cel(layer, 0, vec![1], 1, 1, 0, 0)?;
+        ase.set_linked_cel(layer, 1, 0)?;
+
+        let (sprites, warnings) = render(ase)?;
+
+        assert_eq!(sprites.len(), 2);
+        assert_eq!(warnings.len(), 2);
+        assert!(warnings[1].contains("tilemap cel on layer tiles at frame 1"));
+        Ok(())
+    }
 
     #[test]
     fn validates_all_inputs_before_opening_files() {
