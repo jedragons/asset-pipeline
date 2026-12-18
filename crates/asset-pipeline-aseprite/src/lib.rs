@@ -27,6 +27,10 @@ struct Sprite {
 pub struct AtlasOptions {
     /// Export only this exact, case-sensitive tag. Each input must contain it once.
     pub tag: Option<String>,
+    /// Select a unique layer or group name, or a full path such as `Face/Eyes`.
+    /// Prefix a root name with `/` to disambiguate it. Matching is case-sensitive.
+    /// The selection is shown even under hidden parents. Children keep their visibility.
+    pub layer: Option<String>,
 }
 
 /// Pack the supplied files in one PNG atlas with JSON frame metadata.
@@ -72,6 +76,7 @@ pub fn export_atlas_with_options(
             .with_context(|| format!("Parsing Aseprite file {path:?}"))?;
 
         let tags = selected_tags(ase.tags(), options.tag.as_deref(), path)?;
+        let layers = visible_layers(&ase, options.layer.as_deref(), path)?;
 
         let mut register = |key: String| -> anyhow::Result<()> {
             if let Some(first) = sources.get(&key) {
@@ -106,6 +111,7 @@ pub fn export_atlas_with_options(
         ase_read_sprites(
             &ase,
             tags,
+            &layers,
             &file_name,
             &mut sprites,
             &mut animations,
@@ -172,6 +178,63 @@ fn selected_tags<'a>(
     Ok(std::slice::from_ref(tag))
 }
 
+fn find_layer(ase: &AsepriteFile, name: &str, path: &Path) -> anyhow::Result<usize> {
+    let layers = ase.layers();
+    let mut matches = layers.iter().enumerate().filter(|(_, layer)| {
+        if !name.contains('/') {
+            return layer.name == name;
+        }
+
+        // Walk from the leaf to the root, comparing every path component.
+        let full_path = name.strip_prefix('/').unwrap_or(name);
+        std::iter::successors(Some(*layer), |current| current.parent.map(|i| &layers[i]))
+            .map(|current| current.name.as_str())
+            .eq(full_path.rsplit('/'))
+    });
+
+    let (index, _) = matches
+        .next()
+        .with_context(|| format!("No layer or group named {name:?} in {path:?}"))?;
+
+    if matches.next().is_some() {
+        bail!("Ambiguous layer or group {name:?} in {path:?}");
+    }
+
+    Ok(index)
+}
+
+fn visible_layers(
+    ase: &AsepriteFile,
+    selection: Option<&str>,
+    path: &Path,
+) -> anyhow::Result<Vec<usize>> {
+    let layers = ase.layers();
+    let selected = selection
+        .map(|name| find_layer(ase, name, path))
+        .transpose()?;
+
+    // Groups precede their children. An explicit selection starts a visible subtree.
+    let mut group_visible = vec![false; layers.len()];
+    let mut visible = Vec::new();
+
+    for (index, layer) in layers.iter().enumerate() {
+        let parent_visible = layer
+            .parent
+            .map_or(selected.is_none(), |parent| group_visible[parent]);
+        let shown = Some(index) == selected || (parent_visible && layer.visible);
+
+        if layer.kind == LayerKind::Group {
+            group_visible[index] = shown;
+        } else if shown
+            || (selection.is_none() && parent_visible && layer.kind != LayerKind::Normal)
+        {
+            visible.push(index);
+        }
+    }
+
+    Ok(visible)
+}
+
 fn tagged_name(stem: &str, tag: &Tag) -> String {
     format!("{stem}-{}", tag.name)
 }
@@ -179,6 +242,7 @@ fn tagged_name(stem: &str, tag: &Tag) -> String {
 fn ase_read_sprites(
     ase: &AsepriteFile,
     tags: &[Tag],
+    layers: &[usize],
     name: &str,
     sprites: &mut Vec<Sprite>,
     animations: &mut BTreeMap<String, Vec<String>>,
@@ -195,8 +259,8 @@ fn ase_read_sprites(
 
     if tags.is_empty() {
         let mut animation = Vec::new();
-        for (frame_index, frame) in ase.frames().iter().enumerate() {
-            let name = read_frame(ase, name, sprites, frame_index, frame, None, warnings)?;
+        for frame_index in 0..ase.frames().len() {
+            let name = read_frame(ase, name, sprites, frame_index, layers, None, warnings)?;
             animation.push(name);
         }
 
@@ -205,8 +269,8 @@ fn ase_read_sprites(
         for tag in tags {
             let mut animation = Vec::new();
             for frame_index in tag.from_frame..=tag.to_frame {
-                let frame = &ase.frames()[frame_index];
-                let name = read_frame(ase, name, sprites, frame_index, frame, Some(tag), warnings)?;
+                let name =
+                    read_frame(ase, name, sprites, frame_index, layers, Some(tag), warnings)?;
                 animation.push(name);
             }
 
@@ -299,7 +363,7 @@ fn read_frame(
     name: &str,
     sprites: &mut Vec<Sprite>,
     frame_index: usize,
-    frame: &aseprite::Frame,
+    layers: &[usize],
     tag: Option<&Tag>,
     warnings: &mut Vec<String>,
 ) -> Result<String, anyhow::Error> {
@@ -308,21 +372,8 @@ fn read_frame(
     // Older files may not store a valid layer opacity.
     let has_layer_opacity = ase.flags() & 1 != 0;
 
-    // Aseprite lists each group before its children. Only leaf layers have cels.
-    let mut group_visible = vec![false; ase.layers().len()];
-
-    for (layer_index, layer_meta) in ase.layers().iter().enumerate() {
-        let parent_visible = layer_meta.parent.is_none_or(|parent| group_visible[parent]);
-
-        if layer_meta.kind == LayerKind::Group {
-            group_visible[layer_index] = parent_visible && layer_meta.visible;
-            continue;
-        }
-
-        if !parent_visible || (layer_meta.kind == LayerKind::Normal && !layer_meta.visible) {
-            continue;
-        }
-
+    for &layer_index in layers {
+        let layer_meta = &ase.layers()[layer_index];
         let layer = ase
             .layer_ref(layer_index)
             .with_context(|| format!("Ase does not contain layer with index {layer_index}"))?;
@@ -433,7 +484,7 @@ fn read_frame(
     sprites.push(Sprite {
         pixmap,
         name: name.clone(),
-        duration: frame.duration_ms as u32,
+        duration: ase.frames()[frame_index].duration_ms as u32,
     });
 
     Ok(name)
@@ -553,6 +604,7 @@ mod tests {
         ase_read_sprites(
             &ase,
             ase.tags(),
+            &super::visible_layers(&ase, None, Path::new("demo.ase"))?,
             "demo",
             &mut sprites,
             &mut BTreeMap::new(),

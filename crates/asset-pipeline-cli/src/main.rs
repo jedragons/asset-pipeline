@@ -39,6 +39,10 @@ enum Aseprite {
         #[arg(long, value_name = "NAME")]
         tag: Option<String>,
 
+        /// Show one layer or group by exact name or full path (e.g. Face/Eyes).
+        #[arg(long, value_name = "NAME")]
+        layer: Option<String>,
+
         #[arg(long)]
         png: PathBuf,
 
@@ -95,11 +99,12 @@ fn main() -> anyhow::Result<()> {
             png,
             json,
             tag,
+            layer,
         }) => aseprite::export_atlas_with_options(
             &files,
             &png,
             &json,
-            &aseprite::AtlasOptions { tag },
+            &aseprite::AtlasOptions { tag, layer },
         )?,
         Command::Blender(Blender::Glb {
             blend,

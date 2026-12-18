@@ -34,6 +34,7 @@ fn selects_one_tag_per_input_and_resolves_links_outside_it() -> anyhow::Result<(
 
     let options = AtlasOptions {
         tag: Some("Run".into()),
+        ..Default::default()
     };
     let report = export_atlas_with_options(&[hero, rival], &png, &json, &options)?;
     assert!(report.warnings.is_empty());
@@ -77,6 +78,7 @@ fn missing_or_ambiguous_tag_in_later_input_preserves_outputs() -> anyhow::Result
     write_sprite(&files[0], &["Run"])?;
     let options = AtlasOptions {
         tag: Some("Run".into()),
+        ..Default::default()
     };
 
     for tags in [&[][..], &["run"], &["Run", "Run"]] {
