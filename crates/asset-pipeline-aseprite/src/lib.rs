@@ -125,6 +125,32 @@ fn ase_read_sprites(
     Ok(())
 }
 
+// aseprite-io exposes one palette for the whole sprite.
+fn rgba_pixels(ase: &AsepriteFile, pixels: &Pixels, background: bool) -> Result<Pixels, u8> {
+    if ase.color_mode() != ColorMode::Indexed {
+        return Ok(pixels.clone());
+    }
+
+    let mut data = Vec::with_capacity(pixels.data.len() * 4);
+
+    for &index in &pixels.data {
+        if !background && index == ase.transparent_index() {
+            data.extend_from_slice(&[0; 4]);
+            continue;
+        }
+
+        let color = ase.palette().get(usize::from(index)).ok_or(index)?;
+        let alpha = if background { 255 } else { color.a };
+        data.extend_from_slice(&[color.r, color.g, color.b, alpha]);
+    }
+
+    Ok(Pixels {
+        data,
+        width: pixels.width,
+        height: pixels.height,
+    })
+}
+
 // A linked cel shares only the source pixels. Its own position belongs to the
 // current frame. The dependency's resolve_cel follows just one link.
 fn linked_pixels(
@@ -143,7 +169,8 @@ fn linked_pixels(
                 source_frame: next, ..
             } => source_frame = *next,
             CelKind::Raw { pixels, .. } | CelKind::Compressed { pixels, .. } => {
-                return Ok((ase.color_mode() == ColorMode::Rgba).then_some(pixels));
+                let supported = matches!(ase.color_mode(), ColorMode::Rgba | ColorMode::Indexed);
+                return Ok(supported.then_some(pixels));
             }
             _ => return Ok(None),
         }
@@ -202,7 +229,18 @@ fn read_frame(
         };
 
         // TODO: sort by z-order
-        let frame_pixmap = tiny_skia::Pixmap::try_from(pixels.clone())?;
+        let rgba = match rgba_pixels(ase, pixels, layer_meta.background) {
+            Ok(rgba) => rgba,
+            Err(index) => {
+                warnings.push(format!(
+                    "{name}: missing palette entry {index} on layer {} at frame {frame_index}",
+                    layer_meta.name
+                ));
+                continue;
+            }
+        };
+
+        let frame_pixmap = tiny_skia::Pixmap::try_from(rgba)?;
         pixmap.as_mut().draw_pixmap(
             x as i32,
             y as i32,
@@ -377,6 +415,85 @@ mod tests {
         assert_eq!(sprites[0].pixmap.data(), [255, 0, 0, 255]);
         assert_eq!(sprites[1].pixmap.data(), [0; 4]);
         assert_eq!(sprites[1].duration, 130);
+        Ok(())
+    }
+
+    fn color(r: u8, g: u8, b: u8, a: u8) -> aseprite::Color {
+        aseprite::Color {
+            r,
+            g,
+            b,
+            a,
+            name: None,
+        }
+    }
+
+    #[test]
+    fn indexed_cels_and_links_use_palette_alpha_and_transparent_index() -> anyhow::Result<()> {
+        let mut ase = AsepriteFile::new(3, 1, ColorMode::Indexed);
+        ase.set_palette(&[
+            color(0, 255, 0, 255),
+            color(255, 0, 0, 128),
+            color(0, 0, 255, 255),
+        ])?;
+        ase.set_transparent_index(2);
+
+        let layer = ase.add_layer("colors");
+        let pixels = Pixels::new(vec![0, 1, 2], 3, 1, ColorMode::Indexed)?;
+        ase.add_frame(75);
+        ase.add_frame(160);
+        ase.set_cel(layer, 0, pixels, 0, 0)?;
+        ase.set_linked_cel(layer, 1, 0)?;
+
+        let (sprites, warnings) = render(ase)?;
+
+        assert!(warnings.is_empty());
+        assert_eq!(sprites.len(), 2);
+        for sprite in sprites {
+            assert_eq!(
+                sprite.pixmap.data(),
+                [0, 255, 0, 255, 128, 0, 0, 128, 0, 0, 0, 0]
+            );
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn indexed_background_draws_all_colors_opaque() -> anyhow::Result<()> {
+        let mut ase = AsepriteFile::new(2, 1, ColorMode::Indexed);
+        ase.set_palette(&[color(255, 0, 0, 0), color(0, 0, 255, 128)])?;
+        let layer = ase.add_layer_with(
+            "background",
+            aseprite::LayerOptions {
+                background: true,
+                ..Default::default()
+            },
+        );
+
+        let pixels = Pixels::new(vec![0, 1], 2, 1, ColorMode::Indexed)?;
+        ase.add_frame(100);
+        ase.set_raw_cel(layer, 0, pixels, 0, 0)?;
+
+        let (sprites, warnings) = render(ase)?;
+
+        assert!(warnings.is_empty());
+        assert_eq!(sprites[0].pixmap.data(), [255, 0, 0, 255, 0, 0, 255, 255]);
+        Ok(())
+    }
+
+    #[test]
+    fn missing_palette_entry_warns_once_and_skips_the_cel() -> anyhow::Result<()> {
+        let mut ase = AsepriteFile::new(2, 1, ColorMode::Indexed);
+        let layer = ase.add_layer("colors");
+        let pixels = Pixels::new(vec![3, 3], 2, 1, ColorMode::Indexed)?;
+        ase.add_frame(100);
+        ase.set_cel(layer, 0, pixels, 0, 0)?;
+
+        let (sprites, warnings) = render(ase)?;
+
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("missing palette entry 3 on layer colors at frame 0"));
+        assert_eq!(sprites[0].pixmap.data(), [0; 8]);
         Ok(())
     }
 
