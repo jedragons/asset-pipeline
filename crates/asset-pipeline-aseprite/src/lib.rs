@@ -155,12 +155,32 @@ fn ase_read_sprites(
     Ok(())
 }
 
-// aseprite-io exposes one palette for the whole sprite.
-fn rgba_pixels(ase: &AsepriteFile, pixels: &Pixels, background: bool) -> Result<Pixels, u8> {
-    if ase.color_mode() != ColorMode::Indexed {
-        return Ok(pixels.clone());
+fn grayscale_pixels(pixels: &Pixels) -> anyhow::Result<Pixels> {
+    let (pairs, remainder) = pixels.data.as_chunks::<2>();
+    if !remainder.is_empty()
+        || pairs.len() != usize::from(pixels.width) * usize::from(pixels.height)
+    {
+        bail!(
+            "Invalid grayscale pixel data for {}x{} cel",
+            pixels.width,
+            pixels.height
+        );
     }
 
+    let mut data = Vec::with_capacity(pairs.len() * 4);
+    for &[value, alpha] in pairs {
+        data.extend_from_slice(&[value, value, value, alpha]);
+    }
+
+    Ok(Pixels {
+        data,
+        width: pixels.width,
+        height: pixels.height,
+    })
+}
+
+// aseprite-io exposes one palette for the whole sprite.
+fn indexed_pixels(ase: &AsepriteFile, pixels: &Pixels, background: bool) -> Result<Pixels, u8> {
     let mut data = Vec::with_capacity(pixels.data.len() * 4);
 
     for &index in &pixels.data {
@@ -199,7 +219,10 @@ fn linked_pixels(
                 source_frame: next, ..
             } => source_frame = *next,
             CelKind::Raw { pixels, .. } | CelKind::Compressed { pixels, .. } => {
-                let supported = matches!(ase.color_mode(), ColorMode::Rgba | ColorMode::Indexed);
+                let supported = matches!(
+                    ase.color_mode(),
+                    ColorMode::Rgba | ColorMode::Indexed | ColorMode::Grayscale
+                );
                 return Ok(supported.then_some(pixels));
             }
             _ => return Ok(None),
@@ -289,15 +312,19 @@ fn read_frame(
         };
 
         // TODO: sort by z-order
-        let rgba = match rgba_pixels(ase, pixels, layer_meta.background) {
-            Ok(rgba) => rgba,
-            Err(index) => {
-                warnings.push(format!(
-                    "{name}: missing palette entry {index} on layer {} at frame {frame_index}",
-                    layer_meta.name
-                ));
-                continue;
-            }
+        let rgba = match ase.color_mode() {
+            ColorMode::Grayscale => grayscale_pixels(pixels)?,
+            ColorMode::Indexed => match indexed_pixels(ase, pixels, layer_meta.background) {
+                Ok(rgba) => rgba,
+                Err(index) => {
+                    warnings.push(format!(
+                        "{name}: missing palette entry {index} on layer {} at frame {frame_index}",
+                        layer_meta.name
+                    ));
+                    continue;
+                }
+            },
+            _ => pixels.clone(),
         };
 
         let frame_pixmap = tiny_skia::Pixmap::try_from(rgba)?;
@@ -474,6 +501,35 @@ mod tests {
         assert_eq!(sprites[0].pixmap.data(), [255, 0, 0, 255]);
         assert_eq!(sprites[1].pixmap.data(), [0; 4]);
         assert_eq!(sprites[1].duration, 130);
+        Ok(())
+    }
+
+    #[test]
+    fn grayscale_cels_and_links_preserve_value_and_alpha() -> anyhow::Result<()> {
+        let mut ase = AsepriteFile::new(3, 1, ColorMode::Grayscale);
+        let layer = ase.add_layer("shades");
+        let pixels = Pixels::new(vec![83, 255, 128, 128, 255, 0], 3, 1, ColorMode::Grayscale)?;
+
+        ase.add_frame(75);
+        ase.add_frame(160);
+        ase.add_frame(210);
+        ase.set_raw_cel(layer, 0, pixels.clone(), 0, 0)?;
+        ase.set_cel(layer, 1, pixels, 0, 0)?;
+        ase.set_linked_cel(layer, 2, 1)?;
+
+        let (sprites, warnings) = render(ase)?;
+
+        assert!(warnings.is_empty());
+        assert_eq!(sprites.len(), 3);
+
+        for sprite in sprites {
+            // The pixmap stores premultiplied RGBA.
+            assert_eq!(
+                sprite.pixmap.data(),
+                [83, 83, 83, 255, 64, 64, 64, 128, 0, 0, 0, 0]
+            );
+        }
+
         Ok(())
     }
 
