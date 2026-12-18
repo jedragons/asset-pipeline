@@ -38,6 +38,7 @@ fn selects_hidden_layers_and_groups_without_revealing_hidden_children() -> anyho
         let options = AtlasOptions {
             tag: Some("Run".into()),
             layer: Some(layer.into()),
+            ..Default::default()
         };
         export_atlas_with_options(std::slice::from_ref(&sprite), &png, &json, &options)?;
 

@@ -2,6 +2,7 @@ use std::{
     collections::BTreeMap,
     ffi::OsStr,
     fs,
+    ops::{Range, RangeInclusive},
     path::{Path, PathBuf},
 };
 
@@ -31,6 +32,10 @@ pub struct AtlasOptions {
     /// Prefix a root name with `/` to disambiguate it. Matching is case-sensitive.
     /// The selection is shown even under hidden parents. Children keep their visibility.
     pub layer: Option<String>,
+    /// Inclusive zero-based offsets within the selected tag, or the full timeline.
+    /// Without a tag, a range exports one animation including any untagged frames.
+    /// Frame names retain their original tag or timeline offsets.
+    pub frame_range: Option<RangeInclusive<usize>>,
 }
 
 /// Pack the supplied files in one PNG atlas with JSON frame metadata.
@@ -75,42 +80,23 @@ pub fn export_atlas_with_options(
         let ase = AsepriteFile::from_reader(file)
             .with_context(|| format!("Parsing Aseprite file {path:?}"))?;
 
-        let tags = selected_tags(ase.tags(), options.tag.as_deref(), path)?;
+        let selections = selected_frames(&ase, options, path)?;
         let layers = visible_layers(&ase, options.layer.as_deref(), path)?;
 
-        let mut register = |key: String| -> anyhow::Result<()> {
-            if let Some(first) = sources.get(&key) {
+        for selection in &selections {
+            let key = selection.name(&file_name);
+            if let Some(first) = sources.insert(key.clone(), path) {
                 bail!("Duplicate animation key {key:?} in {first:?} and {path:?}");
             }
 
-            sources.insert(key, path);
-            Ok(())
-        };
-
-        if tags.is_empty() {
-            register(file_name.to_string())?;
-        } else {
-            for tag in tags {
-                let key = tagged_name(&file_name, tag);
-                register(key.clone())?;
-
-                let frame_count = ase.frames().len();
-                if tag.from_frame > tag.to_frame || tag.to_frame >= frame_count {
-                    bail!(
-                        "Invalid frame range {}..={} for tag {:?} in {path:?} ({frame_count} frames)",
-                        tag.from_frame,
-                        tag.to_frame,
-                        tag.name
-                    );
-                }
-
+            if let Some(tag) = selection.tag {
                 playback.insert(key, Playback::from(tag));
             }
         }
 
         ase_read_sprites(
             &ase,
-            tags,
+            selections,
             &layers,
             &file_name,
             &mut sprites,
@@ -235,13 +221,71 @@ fn visible_layers(
     Ok(visible)
 }
 
-fn tagged_name(stem: &str, tag: &Tag) -> String {
-    format!("{stem}-{}", tag.name)
+struct FrameSelection<'a> {
+    tag: Option<&'a Tag>,
+    frames: Range<usize>,
+}
+
+impl FrameSelection<'_> {
+    fn name(&self, stem: &str) -> String {
+        match self.tag {
+            Some(tag) => format!("{stem}-{}", tag.name),
+            None => stem.to_owned(),
+        }
+    }
+}
+
+fn selected_frames<'a>(
+    ase: &'a AsepriteFile,
+    options: &AtlasOptions,
+    path: &Path,
+) -> anyhow::Result<Vec<FrameSelection<'a>>> {
+    let count = ase.frames().len();
+    let tags = selected_tags(ase.tags(), options.tag.as_deref(), path)?;
+    let select = |frames: Range<usize>| -> anyhow::Result<Range<usize>> {
+        let Some(range) = &options.frame_range else {
+            return Ok(frames);
+        };
+
+        let length = frames.len();
+        if range.is_empty() || *range.end() >= length {
+            bail!("Invalid frame range {range:?} in {path:?} ({length} available frames)");
+        }
+
+        Ok(frames.start + range.start()..frames.start + range.end() + 1)
+    };
+
+    // An explicit timeline range includes frames outside all tags.
+    if tags.is_empty() || (options.frame_range.is_some() && options.tag.is_none()) {
+        return Ok(vec![FrameSelection {
+            tag: None,
+            frames: select(0..count)?,
+        }]);
+    }
+
+    let mut selections = Vec::new();
+    for tag in tags {
+        if tag.from_frame > tag.to_frame || tag.to_frame >= count {
+            bail!(
+                "Invalid frame range {}..={} for tag {:?} in {path:?} ({count} frames)",
+                tag.from_frame,
+                tag.to_frame,
+                tag.name
+            );
+        }
+
+        selections.push(FrameSelection {
+            tag: Some(tag),
+            frames: select(tag.from_frame..tag.to_frame + 1)?,
+        });
+    }
+
+    Ok(selections)
 }
 
 fn ase_read_sprites(
     ase: &AsepriteFile,
-    tags: &[Tag],
+    selections: Vec<FrameSelection<'_>>,
     layers: &[usize],
     name: &str,
     sprites: &mut Vec<Sprite>,
@@ -257,25 +301,24 @@ fn ase_read_sprites(
         );
     }
 
-    if tags.is_empty() {
+    for selection in selections {
+        let key = selection.name(name);
         let mut animation = Vec::new();
-        for frame_index in 0..ase.frames().len() {
-            let name = read_frame(ase, name, sprites, frame_index, layers, None, warnings)?;
-            animation.push(name);
+
+        for frame_index in selection.frames {
+            let frame = read_frame(
+                ase,
+                name,
+                sprites,
+                frame_index,
+                layers,
+                selection.tag,
+                warnings,
+            )?;
+            animation.push(frame);
         }
 
-        animations.insert(name.to_owned(), animation);
-    } else {
-        for tag in tags {
-            let mut animation = Vec::new();
-            for frame_index in tag.from_frame..=tag.to_frame {
-                let name =
-                    read_frame(ase, name, sprites, frame_index, layers, Some(tag), warnings)?;
-                animation.push(name);
-            }
-
-            animations.insert(tagged_name(name, tag), animation);
-        }
+        animations.insert(key, animation);
     }
 
     Ok(())
@@ -603,7 +646,7 @@ mod tests {
 
         ase_read_sprites(
             &ase,
-            ase.tags(),
+            super::selected_frames(&ase, &Default::default(), Path::new("demo.ase"))?,
             &super::visible_layers(&ase, None, Path::new("demo.ase"))?,
             "demo",
             &mut sprites,
