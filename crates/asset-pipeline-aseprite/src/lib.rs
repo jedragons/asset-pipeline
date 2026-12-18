@@ -14,6 +14,8 @@ use resvg::{
 };
 use serde::{Deserialize, Serialize};
 
+const MAX_ATLAS_SIZE: u32 = 2048;
+
 struct Sprite {
     pixmap: tiny_skia::Pixmap,
     name: String,
@@ -57,7 +59,7 @@ pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Resul
         .with_context(|| format!("Rendering sprite {path:?}"))?;
     }
 
-    let (atlas_size, sprites, frames) = pack_atlas(sprites);
+    let (atlas_size, frames) = pack_atlas(&mut sprites)?;
     let mut image = tiny_skia::Pixmap::new(atlas_size, atlas_size).unwrap();
 
     for sprite in &sprites {
@@ -97,6 +99,15 @@ fn ase_read_sprites(
     animations: &mut BTreeMap<String, Vec<String>>,
     warnings: &mut Vec<String>,
 ) -> anyhow::Result<()> {
+    let width = u32::from(ase.width());
+    let height = u32::from(ase.height());
+
+    if width == 0 || height == 0 || width > MAX_ATLAS_SIZE || height > MAX_ATLAS_SIZE {
+        bail!(
+            "Invalid sprite size {width}x{height}: width and height must be between 1 and {MAX_ATLAS_SIZE} pixels"
+        );
+    }
+
     if ase.tags().is_empty() {
         let mut animation = Vec::new();
         for (frame_index, frame) in ase.frames().iter().enumerate() {
@@ -328,20 +339,19 @@ fn try_pack_shelf(sprites: &[Sprite], atlas_size: u32) -> Option<BTreeMap<String
     Some(frames)
 }
 
-fn pack_atlas(mut sprites: Vec<Sprite>) -> (u32, Vec<Sprite>, BTreeMap<String, AtlasFrame>) {
+fn pack_atlas(sprites: &mut [Sprite]) -> anyhow::Result<(u32, BTreeMap<String, AtlasFrame>)> {
     sprites.sort_by_key(|b| std::cmp::Reverse(b.pixmap.height()));
 
-    let mut size = 16u32;
-    loop {
-        if let Some(frames) = try_pack_shelf(&sprites, size) {
-            return (size, sprites, frames);
+    let mut size = 16;
+    while size <= MAX_ATLAS_SIZE {
+        if let Some(frames) = try_pack_shelf(sprites, size) {
+            return Ok((size, frames));
         }
-        size *= 2;
 
-        if size > 2048 {
-            panic!("Sprites do not fit into an 8192x8192 atlas");
-        }
+        size *= 2;
     }
+
+    bail!("Sprites do not fit into a {MAX_ATLAS_SIZE}x{MAX_ATLAS_SIZE} atlas")
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -514,6 +524,40 @@ mod tests {
         assert_eq!(warnings.len(), 1);
         assert!(warnings[0].contains("missing palette entry 3 on layer colors at frame 0"));
         assert_eq!(sprites[0].pixmap.data(), [0; 8]);
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_invalid_canvas_dimensions_before_rendering() {
+        for (width, height) in [(0, 1), (1, 0), (2049, 1), (1, 2049)] {
+            let mut ase = AsepriteFile::new(width, height, ColorMode::Rgba);
+            ase.add_frame(100);
+
+            let Err(error) = render(ase) else {
+                panic!("Accepted {width}x{height} sprite");
+            };
+            assert!(error.to_string().contains(&format!("{width}x{height}")));
+        }
+    }
+
+    #[test]
+    fn full_width_and_full_height_frames_only_fit_separately() -> anyhow::Result<()> {
+        let mut sprites = Vec::new();
+
+        for (width, height) in [(2048, 1), (1, 2048)] {
+            let mut ase = AsepriteFile::new(width, height, ColorMode::Rgba);
+            ase.add_frame(100);
+
+            let (mut frames, _) = render(ase)?;
+            frames[0].name = format!("{width}x{height}");
+
+            let (size, _) = super::pack_atlas(&mut frames)?;
+            assert_eq!(size, 2048);
+            sprites.extend(frames);
+        }
+
+        let error = super::pack_atlas(&mut sprites).unwrap_err();
+        assert!(error.to_string().contains("2048x2048"));
         Ok(())
     }
 
