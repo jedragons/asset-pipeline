@@ -93,6 +93,7 @@ dependencies = [
  "asset-pipeline-aseprite",
  "asset-pipeline-blender",
  "asset-pipeline-core",
+ "asset-pipeline-famistudio",
  "asset-pipeline-icons",
 ]
 
@@ -126,6 +127,7 @@ dependencies = [
  "anyhow",
  "asset-pipeline",
  "clap",
+ "serde_json",
 ]
 
 [[package]]
@@ -133,6 +135,15 @@ name = "asset-pipeline-core"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "tempfile",
+]
+
+[[package]]
+name = "asset-pipeline-famistudio"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde",
  "tempfile",
 ]
 

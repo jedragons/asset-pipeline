@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use asset_pipeline::{aseprite, blender, icons};
+use asset_pipeline::{aseprite, blender, famistudio, icons};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
@@ -18,6 +18,10 @@ enum Command {
     /// Export Blender objects.
     #[command(subcommand)]
     Blender(Blender),
+
+    /// Inspect FamiStudio projects.
+    #[command(name = "famistudio", subcommand)]
+    FamiStudio(FamiStudio),
 
     /// Generate launcher icons from two square SVGs.
     #[command(subcommand)]
@@ -51,6 +55,12 @@ enum Blender {
         #[arg(long)]
         output: PathBuf,
     },
+}
+
+#[derive(Debug, Subcommand)]
+enum FamiStudio {
+    /// Print project, song and instrument metadata as JSON.
+    Inspect { project: PathBuf },
 }
 
 #[derive(Debug, Subcommand)]
@@ -89,6 +99,11 @@ fn main() -> anyhow::Result<()> {
         }
         Command::Icons(Icons::Ios(paths)) => {
             icons::export_ios(&paths.background, &paths.foreground, &paths.output)?
+        }
+        Command::FamiStudio(FamiStudio::Inspect { project }) => {
+            let metadata = famistudio::inspect(&project)?;
+            println!("{}", serde_json::to_string_pretty(&metadata)?);
+            return Ok(());
         }
     };
 
@@ -139,6 +154,22 @@ mod tests {
             ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand
         );
         assert_ne!(error.exit_code(), 0);
+    }
+
+    #[test]
+    fn famistudio_inspect_accepts_a_project_path() {
+        let cli = Cli::try_parse_from([
+            "asset-pipeline",
+            "famistudio",
+            "inspect",
+            "Demo Songs/Nice.fms",
+        ])
+        .unwrap();
+
+        let Command::FamiStudio(super::FamiStudio::Inspect { project }) = cli.command else {
+            panic!("Expected famistudio inspect");
+        };
+        assert_eq!(project, std::path::Path::new("Demo Songs/Nice.fms"));
     }
 
     #[test]

@@ -7,4 +7,5 @@ version.workspace = true
 asset-pipeline-aseprite.workspace = true
 asset-pipeline-blender.workspace = true
 asset-pipeline-core.workspace = true
+asset-pipeline-famistudio.workspace = true
 asset-pipeline-icons.workspace = true
