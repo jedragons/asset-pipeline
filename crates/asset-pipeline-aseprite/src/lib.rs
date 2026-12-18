@@ -9,7 +9,7 @@ use anyhow::{Context as _, bail};
 use aseprite::{AsepriteFile, CelKind, ColorMode, LayerKind, LayerRef, Pixels, Tag};
 use asset_pipeline_core::{Report, publish, validate_paths};
 use resvg::{
-    tiny_skia::{self, PixmapPaint},
+    tiny_skia::{self, BlendMode, PixmapPaint},
     usvg::Transform,
 };
 use serde::{Deserialize, Serialize};
@@ -368,7 +368,32 @@ fn read_frame(
             u16::from(cel.opacity)
         };
 
+        // Aseprite composites indexed sprites without layer blend modes.
+        let blend_mode = match layer_meta.blend_mode {
+            _ if ase.color_mode() == ColorMode::Indexed => BlendMode::SourceOver,
+            aseprite::BlendMode::Normal => BlendMode::SourceOver,
+            aseprite::BlendMode::Multiply => BlendMode::Multiply,
+            aseprite::BlendMode::Screen => BlendMode::Screen,
+            aseprite::BlendMode::Overlay => BlendMode::Overlay,
+            aseprite::BlendMode::Darken => BlendMode::Darken,
+            aseprite::BlendMode::Lighten => BlendMode::Lighten,
+            aseprite::BlendMode::HardLight => BlendMode::HardLight,
+            aseprite::BlendMode::Difference => BlendMode::Difference,
+            mode => {
+                let warning = format!(
+                    "{name}: unsupported blend mode {mode:?} on layer {} ({layer_index}), using Normal",
+                    layer_meta.name
+                );
+                if !warnings.contains(&warning) {
+                    warnings.push(warning);
+                }
+
+                BlendMode::SourceOver
+            }
+        };
+
         let paint = PixmapPaint {
+            blend_mode,
             opacity: f32::from(opacity) / 255.0,
             ..Default::default()
         };
@@ -766,6 +791,107 @@ mod tests {
         assert_eq!(sprites.len(), 2);
         assert_eq!(warnings.len(), 2);
         assert!(warnings[1].contains("tilemap cel on layer tiles at frame 1"));
+        Ok(())
+    }
+
+    fn blended_sprite(mode: aseprite::BlendMode) -> anyhow::Result<AsepriteFile> {
+        let mut ase = AsepriteFile::new(1, 1, ColorMode::Rgba);
+        let bottom = ase.add_layer("base");
+        let top = ase.add_layer_with(
+            "effect",
+            aseprite::LayerOptions {
+                blend_mode: mode,
+                ..Default::default()
+            },
+        );
+
+        ase.add_frame(100);
+        let base = Pixels::new(vec![96, 200, 40, 255], 1, 1, ColorMode::Rgba)?;
+        let effect = Pixels::new(vec![128, 70, 176, 255], 1, 1, ColorMode::Rgba)?;
+        ase.set_cel(bottom, 0, base, 0, 0)?;
+        ase.set_cel(top, 0, effect, 0, 0)?;
+
+        ase.add_frame(130);
+        ase.set_linked_cel(bottom, 1, 0)?;
+        ase.set_linked_cel(top, 1, 0)?;
+        Ok(ase)
+    }
+
+    #[test]
+    fn layer_blend_modes_match_aseprite_on_opaque_pixels() -> anyhow::Result<()> {
+        use aseprite::BlendMode;
+
+        // Reference colors from Aseprite 1.3.18.7.
+        for (mode, expected) in [
+            (BlendMode::Multiply, [48, 55, 28, 255]),
+            (BlendMode::Screen, [176, 215, 188, 255]),
+            (BlendMode::Overlay, [96, 175, 55, 255]),
+            (BlendMode::Darken, [96, 70, 40, 255]),
+            (BlendMode::Lighten, [128, 200, 176, 255]),
+            (BlendMode::HardLight, [97, 110, 122, 255]),
+            (BlendMode::Difference, [32, 130, 136, 255]),
+        ] {
+            let (sprites, warnings) = render(blended_sprite(mode)?)?;
+
+            assert!(warnings.is_empty());
+            for sprite in sprites {
+                assert_eq!(sprite.pixmap.data(), expected, "{mode:?}");
+            }
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn unsupported_blend_modes_warn_once_and_use_normal() -> anyhow::Result<()> {
+        let (sprites, warnings) = render(blended_sprite(aseprite::BlendMode::Divide)?)?;
+
+        assert_eq!(warnings.len(), 1);
+        assert!(warnings[0].contains("unsupported blend mode Divide on layer effect"));
+        for sprite in sprites {
+            assert_eq!(sprite.pixmap.data(), [128, 70, 176, 255]);
+        }
+
+        Ok(())
+    }
+
+    #[test]
+    fn indexed_layers_ignore_blend_modes() -> anyhow::Result<()> {
+        let mut ase = AsepriteFile::new(1, 1, ColorMode::Indexed);
+        ase.set_palette(&[
+            color(0, 0, 0, 0),
+            color(255, 0, 0, 255),
+            color(0, 0, 255, 255),
+        ])?;
+        let bottom = ase.add_layer("red");
+        let top = ase.add_layer_with(
+            "blue",
+            aseprite::LayerOptions {
+                blend_mode: aseprite::BlendMode::Multiply,
+                ..Default::default()
+            },
+        );
+
+        ase.add_frame(100);
+        ase.set_cel(
+            bottom,
+            0,
+            Pixels::new(vec![1], 1, 1, ColorMode::Indexed)?,
+            0,
+            0,
+        )?;
+        ase.set_cel(
+            top,
+            0,
+            Pixels::new(vec![2], 1, 1, ColorMode::Indexed)?,
+            0,
+            0,
+        )?;
+
+        let (sprites, warnings) = render(ase)?;
+
+        assert!(warnings.is_empty());
+        assert_eq!(sprites[0].pixmap.data(), [0, 0, 255, 255]);
         Ok(())
     }
 
