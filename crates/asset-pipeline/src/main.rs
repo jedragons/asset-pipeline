@@ -4,13 +4,11 @@ use anyhow::{Context as _, bail};
 use clap::Parser as _;
 use serde::{Deserialize, Serialize};
 
-use crate::{cli::Cli, context::Context};
+use crate::cli::Cli;
 
 mod assets;
 mod cli;
-mod context;
 mod platforms;
-mod task;
 
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct Config {
@@ -49,11 +47,7 @@ fn build_assets(mut input: Option<PathBuf>, mut output: Option<PathBuf>) -> anyh
     let input = input.context("You must specify Resource directory with `-i/--input` flag")?;
     let output = output.context("You must specify output directory with `-o/--output` flag")?;
 
-    let mut ctx = Context::new(input, output);
-    platforms::add_tasks(&mut ctx).context("Adding tasks")?;
-    ctx.task_store.execute_all();
-
-    Ok(())
+    platforms::build(&input, &output)
 }
 
 fn read_config() -> anyhow::Result<Config> {

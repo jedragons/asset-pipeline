@@ -1,41 +1,29 @@
-use std::{fs, path::PathBuf};
+use std::{fs, path::Path};
 
 use anyhow::Context as _;
 
-use crate::{
-    assets::svg::{read_svg, render_svgs_square},
-    context::Context,
-};
-
-pub fn add_tasks(ctx: &mut Context) -> anyhow::Result<()> {
-    add_ios_icon_tasks(ctx)?;
-    Ok(())
-}
+use crate::assets::svg::{read_square_svg, render_svgs_square};
 
 const IOS_ICON_PX: u32 = 1024;
 
-fn add_ios_icon_tasks(ctx: &mut Context) -> anyhow::Result<()> {
-    let bg_path = ctx.input.join("art").join("icon-background.svg");
-    let fg_path = ctx.input.join("art").join("icon-foreground.svg");
-    let inputs = [bg_path.clone(), fg_path.clone()];
+pub fn build(input: &Path, output: &Path) -> anyhow::Result<()> {
+    let art = input.join("art");
+    let icon_bg = read_square_svg(art.join("icon-background.svg"))?;
+    let icon_fg = read_square_svg(art.join("icon-foreground.svg"))?;
 
-    let output_png = appiconset_dir(ctx).join("icon-1024.png");
-    let output_json = appiconset_dir(ctx).join("Contents.json");
-    let outputs = [output_png.clone(), output_json.clone()];
+    let app_icons = output
+        .join("ios")
+        .join("Assets.xcassets")
+        .join("AppIcon.appiconset");
+    let output_png = app_icons.join("icon-1024.png");
+    let output_json = app_icons.join("Contents.json");
 
-    ctx.task_store.add(
-        move |_, _| {
-            let icon_bg = read_svg(&bg_path)?;
-            let icon_fg = read_svg(&fg_path)?;
+    fs::create_dir_all(&app_icons).with_context(|| format!("Creating directory {app_icons:?}"))?;
+    render_svgs_square(IOS_ICON_PX, &[&icon_bg, &icon_fg])?
+        .save_png(&output_png)
+        .with_context(|| format!("Writing {output_png:?}"))?;
 
-            if let Some(parent) = output_png.parent() {
-                fs::create_dir_all(parent)
-                    .with_context(|| format!("Creating directory `{parent:?}`"))?;
-            }
-
-            render_svgs_square(IOS_ICON_PX, &[&icon_bg, &icon_fg])?.save_png(&output_png)?;
-
-            let contents_json = r#"{
+    let contents_json = r#"{
   "images" : [
     {
       "filename" : "icon-1024.png",
@@ -50,23 +38,10 @@ fn add_ios_icon_tasks(ctx: &mut Context) -> anyhow::Result<()> {
   }
 }
 "#;
-            fs::write(&output_json, contents_json).context("Writing Contents.json")?;
+    fs::write(&output_json, contents_json).with_context(|| format!("Writing {output_json:?}"))?;
 
-            println!("TASK: generated iOS icon {output_png:?}");
-            println!("TASK: generated iOS icon description {output_json:?}");
-
-            Ok(())
-        },
-        &inputs,
-        &outputs,
-    )?;
+    println!("TASK: generated iOS icon {output_png:?}");
+    println!("TASK: generated iOS icon description {output_json:?}");
 
     Ok(())
-}
-
-fn appiconset_dir(ctx: &Context) -> PathBuf {
-    ctx.output
-        .join("ios")
-        .join("Assets.xcassets")
-        .join("AppIcon.appiconset")
 }

@@ -11,10 +11,6 @@ pub fn render_svgs_square_scaled(px: u32, svgs: &[(&usvg::Tree, f32)]) -> anyhow
     let mut pixmap = tiny_skia::Pixmap::new(px, px).context("Creating pixmap")?;
 
     for (svg, scale) in svgs {
-        if svg.size().width() != svg.size().height() {
-            bail!("SVG should have square size");
-        }
-
         let px_scale = px as f32 / svg.size().width();
         let tr = (1.0 - scale) * 0.5 * px as f32;
         let scale = px_scale * scale;
@@ -34,12 +30,16 @@ pub fn render_svgs_square(px: u32, svgs: &[&usvg::Tree]) -> anyhow::Result<Pixma
     render_svgs_square_scaled(px, &svgs)
 }
 
-pub fn read_svg(path: impl AsRef<Path>) -> anyhow::Result<usvg::Tree> {
+pub fn read_square_svg(path: impl AsRef<Path>) -> anyhow::Result<usvg::Tree> {
     let path = path.as_ref();
 
     let data = fs::read(path).context(format!("Reading SVG `{:?}`", path))?;
     let svg = usvg::Tree::from_data(&data, &usvg::Options::default())
         .context(format!("Parsing SVG `{:?}`", path))?;
+
+    if svg.size().width() != svg.size().height() {
+        bail!("SVG {path:?} should have square size");
+    }
 
     Ok(svg)
 }
