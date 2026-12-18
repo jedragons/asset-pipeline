@@ -8,9 +8,7 @@ default-run = "asset-pipeline"
 anyhow = { workspace = true }
 aseprite-io = { workspace = true, features = ["tiny-skia"] }
 clap = { workspace = true, features = ["derive"] }
-ctrlc = { workspace = true }
 dirs = { workspace = true }
-notify = { workspace = true }
 rayon = { workspace = true }
 resvg = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
