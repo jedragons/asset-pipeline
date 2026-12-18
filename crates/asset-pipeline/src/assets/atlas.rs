@@ -105,7 +105,8 @@ fn read_sprites(
         let ase = AsepriteFile::from_reader(file)
             .with_context(|| format!("`{path:?} is not valid aseprite file"))?;
 
-        ase_read_sprites(ase, &file_name, sprites, animations)?;
+        ase_read_sprites(ase, &file_name, sprites, animations)
+            .with_context(|| format!("Rendering sprite {path:?}"))?;
     }
 
     Ok(())

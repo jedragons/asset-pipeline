@@ -1,14 +1,7 @@
-use std::path::PathBuf;
+use std::path::Path;
 
-use anyhow::Context as _;
+use super::common::{SpriteGroup, build_atlases};
 
-use crate::{context::Context, platforms::common::add_common_tasks};
-
-pub fn add_tasks(ctx: &mut Context) -> anyhow::Result<()> {
-    add_common_tasks(ctx, assets_dir(ctx)).context("Adding common tasks")?;
-    Ok(())
-}
-
-fn assets_dir(ctx: &Context) -> PathBuf {
-    ctx.output.join("desktop").join("assets")
+pub fn build(output: &Path, sprite_groups: &[SpriteGroup]) -> anyhow::Result<()> {
+    build_atlases(sprite_groups, &output.join("desktop").join("assets"))
 }

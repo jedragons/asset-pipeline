@@ -1,78 +1,79 @@
 use std::{
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
 };
 
-use anyhow::{Context as _, bail};
+use anyhow::Context as _;
 
 use crate::assets::atlas::Atlas;
-use crate::context::Context;
 
-pub fn sprites_dir(resource_dir: impl AsRef<Path>) -> PathBuf {
-    resource_dir.as_ref().join("sprites")
+pub struct SpriteGroup {
+    name: OsString,
+    files: Vec<PathBuf>,
 }
 
-fn add_atlas_tasks(ctx: &mut Context, output: impl AsRef<Path>) -> anyhow::Result<()> {
-    for entry in fs::read_dir(sprites_dir(&ctx.input)).context("Reading sprites directory")? {
-        let path = match entry {
-            Ok(e) => e.path(),
-            Err(e) => {
-                println!("WARNING: could not read entry: {e:?}");
-                continue;
-            }
-        };
+pub fn discover_sprite_groups(input: &Path) -> anyhow::Result<Vec<SpriteGroup>> {
+    let sprites_dir = input.join("sprites");
+    let entries = fs::read_dir(&sprites_dir)
+        .with_context(|| format!("Reading sprites directory {sprites_dir:?}"))?;
+    let mut sprite_groups = Vec::new();
+
+    for entry in entries {
+        let path = entry
+            .with_context(|| format!("Reading an entry in {sprites_dir:?}"))?
+            .path();
 
         if !path.is_dir() {
             println!("WARNING: `{path:?}` is not a directory");
         }
 
-        let files: Vec<PathBuf> = path
+        let entries = path
             .read_dir()
-            .with_context(|| format!("Reading entry {path:?}"))?
-            .filter_map(|e| e.ok().map(|p| p.path()))
-            .collect();
+            .with_context(|| format!("Reading entry {path:?}"))?;
+        let mut files = Vec::new();
+
+        for entry in entries {
+            let file = entry
+                .with_context(|| format!("Reading an entry in {path:?}"))?
+                .path();
+            files.push(file.canonicalize().unwrap_or(file));
+        }
 
         if files.is_empty() {
             continue;
         }
 
-        let name = path.file_name().unwrap_or_default();
-        let output = output.as_ref().join("sprites").join(name);
-
-        ctx.task_store
-            .add(
-                atlas_task,
-                &files,
-                &[output.with_extension("json"), output.with_extension("png")],
-            )
-            .with_context(|| format!("Adding atlas task for {path:?}"))?;
+        sprite_groups.push(SpriteGroup {
+            name: path.file_name().unwrap_or_default().to_owned(),
+            files,
+        });
     }
 
-    Ok(())
+    Ok(sprite_groups)
 }
 
-pub fn add_common_tasks(ctx: &mut Context, output: impl AsRef<Path>) -> anyhow::Result<()> {
-    add_atlas_tasks(ctx, output).context("Adding atlas tasks")?;
-    Ok(())
-}
+pub fn build_atlases(groups: &[SpriteGroup], output: &Path) -> anyhow::Result<()> {
+    for group in groups {
+        let output = output.join("sprites").join(&group.name);
+        let json = output.with_extension("json");
+        let png = output.with_extension("png");
+        let json = json.canonicalize().unwrap_or(json);
+        let png = png.canonicalize().unwrap_or(png);
 
-fn atlas_task(inputs: &[PathBuf], outputs: &[PathBuf]) -> anyhow::Result<()> {
-    let atlas = Atlas::from_files(inputs).context("Loading atlas")?;
+        let atlas = Atlas::from_files(&group.files)
+            .with_context(|| format!("Loading atlas for sprite group {:?}", group.name))?;
 
-    let [json, png] = outputs else {
-        bail!("Atlas task must produce exactly two outputs");
-    };
+        if let Some(parent) = json.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Creating atlas output directory {parent:?}"))?;
+        }
 
-    if let Some(parent) = json.parent() {
-        fs::create_dir_all(parent)?;
+        atlas.save(&json, &png)?;
+
+        println!("TASK: generated atlas image {png:?}");
+        println!("TASK: generated atlas metadata {json:?}");
     }
-
-    atlas
-        .save(json, png)
-        .with_context(|| "Saving atlas".to_string())?;
-
-    println!("TASK: generated atlas image {png:?}",);
-    println!("TASK: generated atlas metadata {json:?}",);
 
     Ok(())
 }

@@ -1,12 +1,7 @@
-use std::path::PathBuf;
+use std::path::Path;
 
-use crate::{context::Context, platforms::common::add_common_tasks};
+use super::common::{SpriteGroup, build_atlases};
 
-pub fn add_tasks(ctx: &mut Context) -> anyhow::Result<()> {
-    add_common_tasks(ctx, assets_dir(ctx))?;
-    Ok(())
-}
-
-fn assets_dir(ctx: &Context) -> PathBuf {
-    ctx.output.join("web").join("assets")
+pub fn build(output: &Path, sprite_groups: &[SpriteGroup]) -> anyhow::Result<()> {
+    build_atlases(sprite_groups, &output.join("web").join("assets"))
 }

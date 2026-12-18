@@ -9,7 +9,6 @@ anyhow = { workspace = true }
 aseprite-io = { workspace = true, features = ["tiny-skia"] }
 clap = { workspace = true, features = ["derive"] }
 dirs = { workspace = true }
-rayon = { workspace = true }
 resvg = { workspace = true }
 serde = { workspace = true, features = ["derive"] }
 serde_json = { workspace = true }
