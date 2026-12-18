@@ -67,7 +67,17 @@ Editing a sprite, song or shader should update the game without resetting it.
 - [ ] Emit a music catalog mapping song names to files. Handle duplicate names,
       unsafe filename characters and reordered songs. Test a multi-song project.
 
-### 6. Shaders and reliable reloads
+### 6. Blender object export
+
+- [ ] Export one named object from a `.blend` file to a single GLB file.
+
+```sh
+asset-pipeline blender glb star-skiff.blend \
+  --object "Kestrel • 07" \
+  --output ship.glb
+```
+
+### 7. Shaders and reliable reloads
 
 - [ ] Resolve shader includes, detect cycles, apply defines and validate GLSL.
       Emit Make-style depfiles so Baursak can track transitive inputs.
