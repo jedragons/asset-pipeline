@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+mod blender;
+
 use std::path::PathBuf;
 
 use asset_pipeline::aseprite;
@@ -10,6 +12,7 @@ mod famistudio;
 #[mlua::lua_module]
 fn assets(lua: &Lua) -> Result<Table> {
     let module = lua.create_table()?;
+    module.set("blender", blender::module(lua)?)?;
     let sprites = lua.create_table()?;
     sprites.set("atlas", lua.create_function(atlas)?)?;
     module.set("famistudio", famistudio::module(lua)?)?;
