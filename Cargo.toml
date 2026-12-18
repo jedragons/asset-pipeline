@@ -6,6 +6,7 @@ members = [
     "crates/asset-pipeline-cli",
     "crates/asset-pipeline-blender",
     "crates/asset-pipeline-core",
+    "crates/asset-pipeline-famistudio",
     "crates/asset-pipeline-icons",
 ]
 
@@ -17,6 +18,7 @@ asset-pipeline = { path = "crates/asset-pipeline" }
 asset-pipeline-aseprite = { path = "crates/asset-pipeline-aseprite" }
 asset-pipeline-blender = { path = "crates/asset-pipeline-blender" }
 asset-pipeline-core = { path = "crates/asset-pipeline-core" }
+asset-pipeline-famistudio = { path = "crates/asset-pipeline-famistudio" }
 asset-pipeline-icons = { path = "crates/asset-pipeline-icons" }
 anyhow = "1.0.104"
 aseprite-io = "0.2.0"
