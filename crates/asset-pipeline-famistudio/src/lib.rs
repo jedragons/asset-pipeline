@@ -8,6 +8,10 @@ use std::{
 use anyhow::{Context as _, bail, ensure};
 use serde::Serialize;
 
+mod audio;
+
+pub use audio::{AudioOptions, export_song};
+
 /// Metadata in the order exported by FamiStudio.
 #[derive(Debug, Serialize)]
 pub struct Project {
@@ -30,6 +34,27 @@ pub struct Song {
 ///
 /// Set `FAMISTUDIO` to an executable path or put `FamiStudio` on PATH.
 pub fn inspect(project: &Path) -> anyhow::Result<Project> {
+    let directory = tempfile::tempdir().context("Creating temporary directory for FamiStudio")?;
+    let output = run_export(
+        project,
+        directory.path(),
+        "famistudio-txt-export",
+        "project.txt",
+        &[],
+    )
+    .with_context(|| format!("Inspecting FamiStudio project {project:?}"))?;
+    let text = fs::read_to_string(output)
+        .with_context(|| format!("Reading FamiStudio text export for {project:?}"))?;
+    parse(&text).with_context(|| format!("Parsing FamiStudio metadata for {project:?}"))
+}
+
+fn run_export(
+    project: &Path,
+    directory: &Path,
+    command: &str,
+    filename: &str,
+    options: &[String],
+) -> anyhow::Result<PathBuf> {
     ensure!(
         project
             .extension()
@@ -37,14 +62,7 @@ pub fn inspect(project: &Path) -> anyhow::Result<Project> {
         "Expected a .fms file, got {project:?}"
     );
 
-    let text = export_text(project)
-        .with_context(|| format!("Inspecting FamiStudio project {project:?}"))?;
-    parse(&text).with_context(|| format!("Parsing FamiStudio metadata for {project:?}"))
-}
-
-fn export_text(project: &Path) -> anyhow::Result<String> {
     let source = fs::canonicalize(project)?;
-    let directory = tempfile::tempdir().context("Creating temporary directory for FamiStudio")?;
     let executable = env::var_os("FAMISTUDIO")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("FamiStudio"));
@@ -55,30 +73,31 @@ fn export_text(project: &Path) -> anyhow::Result<String> {
     };
 
     let result = Command::new(&executable)
-        .current_dir(directory.path())
+        .current_dir(directory)
         .arg(source)
-        .args(["famistudio-txt-export", "project.txt"])
+        .args([command, filename])
+        .args(options)
         .output()
         .with_context(|| format!("Starting {executable:?} (set FAMISTUDIO or check PATH)"))?;
 
     // FamiStudio 4.5.5 can report an input error on stdout and still exit zero.
-    let output = directory.path().join("project.txt");
-    if !result.status.success() || !output.is_file() {
+    let output = directory.join(filename);
+    if !result.status.success() || !output.symlink_metadata().is_ok_and(|meta| meta.is_file()) {
         let stdout = String::from_utf8_lossy(&result.stdout);
         let stderr = String::from_utf8_lossy(&result.stderr);
         let diagnostics = format!("{stdout}\n{stderr}");
         let reason = if result.status.success() {
-            "no text file produced".to_owned()
+            "no output file produced".to_owned()
         } else {
             result.status.to_string()
         };
         bail!(
-            "FamiStudio text export failed ({reason}) {}",
+            "FamiStudio {command} failed ({reason}) {}",
             diagnostics.trim()
         );
     }
 
-    fs::read_to_string(output).context("Reading FamiStudio text export")
+    Ok(output)
 }
 
 fn parse(text: &str) -> anyhow::Result<Project> {
