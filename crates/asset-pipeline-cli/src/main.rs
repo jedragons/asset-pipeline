@@ -31,6 +31,10 @@ enum Aseprite {
         #[arg(required = true)]
         files: Vec<PathBuf>,
 
+        /// Export only this exact, case-sensitive tag from every input.
+        #[arg(long, value_name = "NAME")]
+        tag: Option<String>,
+
         #[arg(long)]
         png: PathBuf,
 
@@ -76,9 +80,17 @@ struct IconPaths {
 
 fn main() -> anyhow::Result<()> {
     let report = match Cli::parse().command {
-        Command::Aseprite(Aseprite::Atlas { files, png, json }) => {
-            aseprite::export_atlas(&files, &png, &json)?
-        }
+        Command::Aseprite(Aseprite::Atlas {
+            files,
+            png,
+            json,
+            tag,
+        }) => aseprite::export_atlas_with_options(
+            &files,
+            &png,
+            &json,
+            &aseprite::AtlasOptions { tag },
+        )?,
         Command::Blender(Blender::Glb {
             blend,
             object,
