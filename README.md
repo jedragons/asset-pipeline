@@ -32,6 +32,35 @@ and UTF-8 strings for all paths and names. The result contains `inputs`,
 `outputs` (PNG then JSON) and `warnings` arrays. Read frame metadata from the
 JSON file. Use `pcall(assets.aseprite.atlas, options)` to catch errors.
 
+### FamiStudio audio
+
+Set `FAMISTUDIO` to an executable path or put `FamiStudio` on PATH.
+
+```lua
+local music = require("assets").famistudio
+local project = music.inspect { project = "music.fms" }
+local result = music.export {
+    project = "music.fms",
+    song = project.songs[1].index,
+    output = "target/theme.ogg",
+}
+print(result.outputs[1])
+```
+
+`inspect` returns the project `name`, instrument names in `instruments` and
+`songs` in project order. Lua arrays start at one. Each song has a zero-based
+`index`, `name`, `length_patterns` and a zero-based `loop_point`. An absent
+project name or loop point is `nil`.
+
+`export` accepts optional integers `sample_rate` (default 44100 Hz), `loops`
+(default 1), `bitrate` (OGG only, default 192 kbps) and `channels` (source
+bitmask such as `0xff`). For a song with a loop point after the start, add
+`intro = "target/intro.ogg"` to save the intro once and repeat only the loop.
+Use distinct paths of the same format (WAV or OGG). The report lists the
+main output first and the optional intro second. Catch errors with `pcall`.
+
+### Standalone Lua tests
+
 To build and test with standalone Lua 5.5, run these commands from the same directory.
 The test writes a PNG and JSON file to the two output paths you supply.
 

@@ -5,11 +5,14 @@ use std::path::PathBuf;
 use asset_pipeline::aseprite;
 use mlua::{Error, Lua, MultiValue, Result, Table, Value};
 
+mod famistudio;
+
 #[mlua::lua_module]
 fn assets(lua: &Lua) -> Result<Table> {
     let module = lua.create_table()?;
     let sprites = lua.create_table()?;
     sprites.set("atlas", lua.create_function(atlas)?)?;
+    module.set("famistudio", famistudio::module(lua)?)?;
     module.set("aseprite", sprites)?;
     Ok(module)
 }
@@ -45,6 +48,10 @@ fn atlas(lua: &Lua, mut args: MultiValue) -> Result<Table> {
         aseprite::export_atlas_with_options(&files, png.as_ref(), json.as_ref(), &selection)
             .map_err(|error| Error::runtime(format!("{error:#}")))?;
 
+    report_table(lua, report)
+}
+
+fn report_table(lua: &Lua, report: asset_pipeline::Report) -> Result<Table> {
     let result = lua.create_table()?;
     result.set("inputs", report.inputs)?;
     result.set("outputs", report.outputs)?;
