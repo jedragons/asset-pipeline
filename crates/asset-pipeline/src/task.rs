@@ -70,10 +70,6 @@ impl TaskStore {
         Self::default()
     }
 
-    pub fn clear(&mut self) {
-        self.tasks.clear();
-    }
-
     pub fn add(
         &mut self,
         action: impl Fn(&[PathBuf], &[PathBuf]) -> anyhow::Result<()> + Send + Sync + 'static,

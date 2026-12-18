@@ -1,9 +1,7 @@
-use std::sync::mpsc::channel;
 use std::{fs, path::PathBuf};
 
 use anyhow::{Context as _, bail};
 use clap::Parser as _;
-use notify::{EventHandler, Watcher};
 use serde::{Deserialize, Serialize};
 
 use crate::{cli::Cli, context::Context};
@@ -20,29 +18,10 @@ struct Config {
     output: Option<String>,
 }
 
-struct FileEventHandler {
-    ctx: Context,
-}
-
-impl EventHandler for FileEventHandler {
-    fn handle_event(&mut self, event: notify::Result<notify::Event>) {
-        let Ok(_event) = event else {
-            return;
-        };
-
-        // TODO: If this operation becomes expensive, implement better solution
-        self.ctx.task_store.clear();
-        if let Err(e) = platforms::add_tasks(&mut self.ctx) {
-            println!("ERROR: Could not recreate task list: {e:?}");
-            return;
-        }
-        self.ctx.task_store.execute_all();
-    }
-}
-
 fn main() -> anyhow::Result<()> {
     let args = Cli::parse();
-    match args.command.unwrap_or_default() {
+
+    match args.command {
         cli::Command::Config { key, value } => {
             let mut config = read_config().context("Reading config").unwrap_or_default();
             match key.as_str() {
@@ -56,31 +35,12 @@ fn main() -> anyhow::Result<()> {
         cli::Command::Build { input, output } => {
             build_assets(input, output)?;
         }
-
-        cli::Command::Watch { input, output } => {
-            println!("Rebuilding assets");
-            let ctx = build_assets(input, output)?;
-            let input = ctx.input.clone();
-
-            println!("Watching directory {input:?}");
-            let mut handler = notify::recommended_watcher(FileEventHandler { ctx })?;
-            handler.watch(&input, notify::RecursiveMode::Recursive)?;
-
-            let (tx, rx) = channel();
-            ctrlc::set_handler(move || {
-                let _ = tx.send(());
-            })?;
-            rx.recv()?;
-        }
     };
 
     Ok(())
 }
 
-fn build_assets(
-    mut input: Option<PathBuf>,
-    mut output: Option<PathBuf>,
-) -> anyhow::Result<Context> {
+fn build_assets(mut input: Option<PathBuf>, mut output: Option<PathBuf>) -> anyhow::Result<()> {
     if let Ok(config) = read_config() {
         input = input.or_else(|| config.input.map(PathBuf::from));
         output = output.or_else(|| config.output.map(PathBuf::from));
@@ -92,7 +52,8 @@ fn build_assets(
     let mut ctx = Context::new(input, output);
     platforms::add_tasks(&mut ctx).context("Adding tasks")?;
     ctx.task_store.execute_all();
-    Ok(ctx)
+
+    Ok(())
 }
 
 fn read_config() -> anyhow::Result<Config> {
