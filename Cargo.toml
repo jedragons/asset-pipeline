@@ -9,6 +9,7 @@ members = [
     "crates/asset-pipeline-famistudio",
     "crates/asset-pipeline-glsl",
     "crates/asset-pipeline-icons",
+    "crates/asset-pipeline-lua",
 ]
 
 [workspace.package]
