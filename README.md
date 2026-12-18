@@ -22,10 +22,16 @@ local result = assets.aseprite.atlas {
     json = "target/hero.json",
     tag = "Run",         -- optional
     layer = "Face/Eyes", -- optional
+    frame_range = { from = 0, to = 2 }, -- optional
 }
 
 print(result.outputs[1], result.outputs[2])
 ```
+
+Frame numbers are zero-based and inclusive. With `tag`, the example exports
+the first three frames of Run. Without `tag`, a range exports one animation
+from the full timeline, including frames outside tags. Both `from` and `to`
+must be nonnegative Lua integers. The range must fit every input.
 
 Pass one options table. Use a nonempty ordered array of paths for `files`
 and UTF-8 strings for all paths and names. The result contains `inputs`,
