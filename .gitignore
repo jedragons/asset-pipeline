@@ -20,7 +20,7 @@ target
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# Local Baursak cache and Linux Lua module
+# Local Baursak cache and native Lua module
 /.baursak/cache/
 /baursak/native/assets.so
 /baursak/native/assets.so.tmp
