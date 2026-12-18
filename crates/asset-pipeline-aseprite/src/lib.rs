@@ -7,7 +7,7 @@ use std::{
 
 use anyhow::{Context as _, bail};
 use aseprite::{AsepriteFile, Tag};
-use asset_pipeline_core::{Report, validate_paths};
+use asset_pipeline_core::{Report, publish, validate_paths};
 use resvg::{
     tiny_skia::{self, PixmapPaint},
     usvg::Transform,
@@ -73,20 +73,15 @@ pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Resul
         );
     }
 
-    for output in &outputs {
-        if let Some(parent) = output.parent() {
-            fs::create_dir_all(parent)
-                .with_context(|| format!("Creating atlas output directory {parent:?}"))?;
-        }
-    }
+    publish(&outputs, |staged| {
+        image
+            .save_png(&staged[0])
+            .with_context(|| format!("Saving atlas PNG to {png:?}"))?;
 
-    image
-        .save_png(png)
-        .with_context(|| format!("Saving atlas PNG to {png:?}"))?;
-
-    let metadata = serde_json::to_string(&AtlasMeta { animations, frames })
-        .context("Serializing atlas JSON")?;
-    fs::write(json, metadata).with_context(|| format!("Saving atlas JSON to {json:?}"))?;
+        let metadata = serde_json::to_string(&AtlasMeta { animations, frames })
+            .context("Serializing atlas JSON")?;
+        fs::write(&staged[1], metadata).with_context(|| format!("Saving atlas JSON to {json:?}"))
+    })?;
 
     Ok(Report {
         inputs: files.to_vec(),

@@ -5,3 +5,4 @@ version.workspace = true
 
 [dependencies]
 anyhow.workspace = true
+tempfile.workspace = true
