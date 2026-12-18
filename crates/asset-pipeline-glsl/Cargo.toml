@@ -1,0 +1,9 @@
+[package]
+name = "asset-pipeline-glsl"
+edition = "2024"
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+asset-pipeline-core.workspace = true
+tempfile.workspace = true

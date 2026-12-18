@@ -94,6 +94,7 @@ dependencies = [
  "asset-pipeline-blender",
  "asset-pipeline-core",
  "asset-pipeline-famistudio",
+ "asset-pipeline-glsl",
  "asset-pipeline-icons",
 ]
 
@@ -144,6 +145,15 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "serde",
+ "tempfile",
+]
+
+[[package]]
+name = "asset-pipeline-glsl"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "asset-pipeline-core",
  "tempfile",
 ]
 
