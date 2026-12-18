@@ -162,7 +162,15 @@ fn read_frame(
     warnings: &mut Vec<String>,
 ) -> Result<String, anyhow::Error> {
     let mut pixmap = tiny_skia::Pixmap::new(ase.width() as u32, ase.height() as u32).unwrap();
+
+    // Older files may not store a valid layer opacity.
+    let has_layer_opacity = ase.flags() & 1 != 0;
+
     for (layer_index, layer_meta) in ase.layers().iter().enumerate() {
+        if layer_meta.kind == LayerKind::Normal && !layer_meta.visible {
+            continue;
+        }
+
         let layer = ase
             .layer_ref(layer_index)
             .with_context(|| format!("Ase does not contain layer with index {layer_index}"))?;
@@ -201,13 +209,25 @@ fn read_frame(
             continue;
         };
 
+        // Aseprite rounds the combined opacity to eight bits before blending.
+        let opacity = if has_layer_opacity {
+            (u16::from(layer_meta.opacity) * u16::from(cel.opacity) + 127) / 255
+        } else {
+            u16::from(cel.opacity)
+        };
+
+        let paint = PixmapPaint {
+            opacity: f32::from(opacity) / 255.0,
+            ..Default::default()
+        };
+
         // TODO: sort by z-order
         let frame_pixmap = tiny_skia::Pixmap::try_from(pixels.clone())?;
         pixmap.as_mut().draw_pixmap(
             x as i32,
             y as i32,
             frame_pixmap.as_ref(),
-            &PixmapPaint::default(),
+            &paint,
             Transform::default(),
             None,
         );
@@ -411,6 +431,71 @@ mod tests {
         assert_eq!(sprites.len(), 2);
         assert_eq!(warnings.len(), 2);
         assert!(warnings[1].contains("tilemap cel on layer tiles at frame 1"));
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_layers_leave_visible_pixels_untouched() -> anyhow::Result<()> {
+        let mut ase = AsepriteFile::new(1, 1, ColorMode::Rgba);
+        let bottom = ase.add_layer("red");
+        let top = ase.add_layer_with(
+            "blue",
+            aseprite::LayerOptions {
+                visible: false,
+                ..Default::default()
+            },
+        );
+
+        let red = Pixels::new(vec![255, 0, 0, 255], 1, 1, ColorMode::Rgba)?;
+        let blue = Pixels::new(vec![0, 0, 255, 255], 1, 1, ColorMode::Rgba)?;
+
+        ase.add_frame(100);
+        ase.set_cel(bottom, 0, red, 0, 0)?;
+        ase.set_cel(top, 0, blue, 0, 0)?;
+
+        let (sprites, warnings) = render(ase)?;
+
+        assert!(warnings.is_empty());
+        assert_eq!(sprites[0].pixmap.data(), [255, 0, 0, 255]);
+        Ok(())
+    }
+
+    #[test]
+    fn combines_layer_opacity_with_each_cels_own_opacity() -> anyhow::Result<()> {
+        let mut ase = AsepriteFile::new(1, 1, ColorMode::Rgba);
+        let bottom = ase.add_layer("red");
+        let top = ase.add_layer_with(
+            "blue",
+            aseprite::LayerOptions {
+                opacity: 128,
+                ..Default::default()
+            },
+        );
+        let red = Pixels::new(vec![255, 0, 0, 255], 1, 1, ColorMode::Rgba)?;
+        let blue = Pixels::new(vec![0, 0, 255, 255], 1, 1, ColorMode::Rgba)?;
+
+        for opacity in [255, 128, 1, 0] {
+            let frame = ase.add_frame(100);
+            ase.set_cel(bottom, frame, red.clone(), 0, 0)?;
+
+            if frame == 0 {
+                ase.set_cel(top, frame, blue.clone(), 0, 0)?;
+            } else {
+                let options = LinkedCelOptions {
+                    opacity,
+                    ..Default::default()
+                };
+                ase.set_linked_cel_with(top, frame, 0, options)?;
+            }
+        }
+
+        let (sprites, warnings) = render(ase)?;
+
+        assert!(warnings.is_empty());
+        assert_eq!(sprites[0].pixmap.data(), [127, 0, 128, 255]);
+        assert_eq!(sprites[1].pixmap.data(), [191, 0, 64, 255]);
+        assert_eq!(sprites[2].pixmap.data(), [254, 0, 1, 255]);
+        assert_eq!(sprites[3].pixmap.data(), [255, 0, 0, 255]);
         Ok(())
     }
 
