@@ -39,6 +39,7 @@ pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Resul
 
     let mut sprites = Vec::new();
     let mut animations = BTreeMap::new();
+    let mut sources = BTreeMap::new();
     let mut warnings = Vec::new();
 
     for path in files {
@@ -46,6 +47,23 @@ pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Resul
         let file = fs::File::open(path).with_context(|| format!("Opening sprite {path:?}"))?;
         let ase = AsepriteFile::from_reader(file)
             .with_context(|| format!("Parsing Aseprite file {path:?}"))?;
+
+        let mut register = |key: String| -> anyhow::Result<()> {
+            if let Some(first) = sources.get(&key) {
+                bail!("Duplicate animation key {key:?} in {first:?} and {path:?}");
+            }
+
+            sources.insert(key, path);
+            Ok(())
+        };
+
+        if ase.tags().is_empty() {
+            register(file_name.to_string())?;
+        } else {
+            for tag in ase.tags() {
+                register(tagged_name(&file_name, tag))?;
+            }
+        }
 
         ase_read_sprites(
             ase,
@@ -90,6 +108,10 @@ pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Resul
     })
 }
 
+fn tagged_name(stem: &str, tag: &Tag) -> String {
+    format!("{stem}-{}", tag.name)
+}
+
 fn ase_read_sprites(
     ase: AsepriteFile,
     name: &str,
@@ -104,7 +126,6 @@ fn ase_read_sprites(
             animation.push(name);
         }
 
-        // TODO: check for duplicates
         animations.insert(name.to_owned(), animation);
     } else {
         for tag in ase.tags() {
@@ -115,10 +136,8 @@ fn ase_read_sprites(
                     read_frame(&ase, name, sprites, frame_index, frame, Some(tag), warnings)?;
                 animation.push(name);
             }
-            let animation_name = format!("{}-{}", name, tag.name.clone());
 
-            // TODO: check for duplicates
-            animations.insert(animation_name, animation);
+            animations.insert(tagged_name(name, tag), animation);
         }
     }
 
@@ -309,7 +328,7 @@ fn try_pack_shelf(sprites: &[Sprite], atlas_size: u32) -> Option<BTreeMap<String
             return None;
         }
 
-        // TODO: check for duplicates
+        // Each frame appends its index to a unique animation key.
         frames.insert(
             sprite.name.clone(),
             AtlasFrame {
