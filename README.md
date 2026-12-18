@@ -96,3 +96,43 @@ cargo rustc --locked -p asset-pipeline-lua --lib --crate-type cdylib --target-di
 LUA_CPATH='./target/debug/lib?.so;;' lua crates/asset-pipeline-lua/tests/atlas.lua \
     hero.aseprite target/test.png target/test.json
 ```
+
+### Validate a GLSL shader
+
+Install `glslangValidator` on PATH. The shader task accepts a source file,
+`vertex` or `fragment`, an output path and an optional Make-style depfile path.
+
+```sh
+bk shader shaders/lit.fs fragment target/lit.fs target/lit.d
+```
+
+For a cached Baursak task, use the same fixed depfile path in both places.
+Include the native module in the cache inputs so processor changes trigger a rebuild.
+
+```lua
+local assets = require("assets")
+
+task("lit", {
+    cache = {
+        inputs = { "baursak/native/assets.so" },
+        outputs = { "target/lit.fs" },
+        depfile = "target/lit.d",
+    },
+    run = function()
+        local result = assets.glsl.validate {
+            source = "shaders/lit.fs",
+            stage = "fragment",
+            output = "target/lit.fs",
+            defines = { "FOG", "LIGHTS=4" },
+            depfile = "target/lit.d",
+        }
+        print(result.outputs[1])
+    end,
+})
+```
+
+`defines` is an optional ordered array of `NAME` or `NAME=VALUE` strings.
+The processor expands quoted includes relative to each source file, including
+those in inactive branches. The report lists the root and included files in
+`inputs`, the validated GLSL and optional depfile in `outputs`, and diagnostics
+in `warnings`. Use `pcall(assets.glsl.validate, options)` to catch errors.

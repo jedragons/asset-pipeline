@@ -17,6 +17,7 @@ fn assets(lua: &Lua) -> Result<Table> {
     sprites.set("atlas", lua.create_function(atlas)?)?;
     module.set("famistudio", famistudio::module(lua)?)?;
     module.set("aseprite", sprites)?;
+    module.set("glsl", glsl::module(lua)?)?;
     Ok(module)
 }
 
@@ -117,3 +118,5 @@ fn input_files(value: Value) -> Result<Vec<PathBuf>> {
 
     Ok(files)
 }
+
+mod glsl;
