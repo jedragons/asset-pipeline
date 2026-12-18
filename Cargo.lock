@@ -91,6 +91,7 @@ name = "asset-pipeline"
 version = "0.1.0"
 dependencies = [
  "asset-pipeline-aseprite",
+ "asset-pipeline-blender",
  "asset-pipeline-core",
  "asset-pipeline-icons",
 ]
@@ -104,6 +105,16 @@ dependencies = [
  "asset-pipeline-core",
  "resvg",
  "serde",
+ "serde_json",
+ "tempfile",
+]
+
+[[package]]
+name = "asset-pipeline-blender"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "asset-pipeline-core",
  "serde_json",
  "tempfile",
 ]
