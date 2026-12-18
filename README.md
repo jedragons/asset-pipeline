@@ -1,9 +1,11 @@
 # asset-pipeline
 Asset Processing Tool for Jedragons Games
 
-## Lua 5.5 on Linux
+## Lua 5.5 on Linux and macOS
 
-With Rust and Baursak installed, run this from the workspace root using your own sprite.
+Install Rust and a version of Baursak with
+[native Lua module support](https://github.com/jedragons/baursak/pull/19).
+From the workspace root, run the atlas task with your own sprite.
 
 ```sh
 bk atlas hero.aseprite target/hero.png target/hero.json
@@ -91,9 +93,24 @@ main output first and the optional intro second. Catch errors with `pcall`.
 To build and test with standalone Lua 5.5, run these commands from the same directory.
 The test writes a PNG and JSON file to the two output paths you supply.
 
+#### Linux
+
 ```sh
 cargo rustc --locked -p asset-pipeline-lua --lib --crate-type cdylib --target-dir target
 LUA_CPATH='./target/debug/lib?.so;;' lua crates/asset-pipeline-lua/tests/atlas.lua \
+    hero.aseprite target/test.png target/test.json
+```
+
+#### macOS
+
+The linker resolves Lua symbols from the host at load time. Cargo produces
+a `.dylib`, which Baursak installs as `baursak/native/assets.so` to keep the
+same module path on both platforms.
+
+```sh
+cargo rustc --locked -p asset-pipeline-lua --lib --crate-type cdylib --target-dir target \
+    -- -Clink-arg=-Wl,-undefined,dynamic_lookup
+LUA_CPATH='./target/debug/lib?.dylib;;' lua crates/asset-pipeline-lua/tests/atlas.lua \
     hero.aseprite target/test.png target/test.json
 ```
 
