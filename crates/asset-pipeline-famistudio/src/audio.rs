@@ -41,8 +41,36 @@ pub fn export_song(
     output: &Path,
     options: &AudioOptions,
 ) -> anyhow::Result<Report> {
+    render(project, song, output, None, options)
+}
+
+/// Export the looping section to `output` and the one-time intro to `intro`.
+///
+/// Both paths must use the same format. The song needs a loop point after the
+/// start. `options.loops` applies only to the loop. The report lists the loop first.
+pub fn export_song_with_intro(
+    project: &Path,
+    song: usize,
+    output: &Path,
+    intro: &Path,
+    options: &AudioOptions,
+) -> anyhow::Result<Report> {
+    render(project, song, output, Some(intro), options)
+}
+
+fn render(
+    project: &Path,
+    song: usize,
+    output: &Path,
+    intro: Option<&Path>,
+    options: &AudioOptions,
+) -> anyhow::Result<Report> {
     let inputs = vec![project.to_owned()];
-    let outputs = vec![output.to_owned()];
+    let mut outputs = vec![output.to_owned()];
+    if let Some(path) = intro {
+        outputs.push(path.to_owned());
+    }
+
     validate_paths(&inputs, &outputs)?;
 
     let format = match output.extension() {
@@ -50,7 +78,15 @@ pub fn export_song(
         Some(ext) if ext.eq_ignore_ascii_case("ogg") => "ogg",
         _ => bail!("Expected a .wav or .ogg output, got {output:?}"),
     };
-    let args = arguments(format, song, options)?;
+    let mut args = arguments(format, song, options)?;
+    if let Some(path) = intro {
+        ensure!(
+            path.extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case(format)),
+            "Intro {path:?} must use the same .{format} format as {output:?}"
+        );
+        args.push(format!("-{format}-export-separate-intro"));
+    }
 
     publish(&outputs, |staged| {
         let directory = staged[0].parent().context("Missing staging directory")?;
@@ -62,6 +98,12 @@ pub fn export_song(
             &args,
         )?;
         check_audio(&audio, format, options.sample_rate).context("Checking FamiStudio audio")?;
+
+        if let Some(path) = intro {
+            stage_intro(directory, &staged[1], format, options.sample_rate)
+                .with_context(|| format!("Staging intro for {path:?}"))?;
+        }
+
         fs::rename(audio, &staged[0]).context("Staging rendered song")
     })
     .with_context(|| format!("Exporting song {song} from {project:?} to {output:?}"))?;
@@ -71,6 +113,19 @@ pub fn export_song(
         outputs,
         warnings: Vec::new(),
     })
+}
+
+fn stage_intro(directory: &Path, staged: &Path, format: &str, rate: u32) -> anyhow::Result<()> {
+    let source = directory.join(format!("song_Intro.{format}"));
+    ensure!(
+        source.symlink_metadata().is_ok_and(|meta| meta.is_file()),
+        "FamiStudio produced no intro. Set a loop point after the start or export without a separate intro"
+    );
+    check_audio(&source, format, rate)?;
+
+    // The intro destination may be on another filesystem.
+    fs::copy(source, staged)?;
+    Ok(())
 }
 
 fn arguments(format: &str, song: usize, options: &AudioOptions) -> anyhow::Result<Vec<String>> {
@@ -176,6 +231,46 @@ fn check_audio(path: &Path, format: &str, rate: u32) -> anyhow::Result<()> {
 mod tests {
     use super::*;
 
+    // One 16-bit mono sample at 44,100 Hz.
+    const WAV: &[u8] = b"RIFF&\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0D\xac\0\0\x88X\x01\0\x02\0\x10\0data\x02\0\0\0\0\0";
+
+    #[test]
+    fn split_requires_distinct_paths_with_the_same_format() {
+        let options = AudioOptions::default();
+        let export = |intro: &str| {
+            export_song_with_intro(
+                Path::new("music.fms"),
+                0,
+                Path::new("loop.wav"),
+                Path::new(intro),
+                &options,
+            )
+            .unwrap_err()
+            .to_string()
+        };
+
+        assert!(export("loop.wav").contains("conflicts"));
+        assert!(export("intro.ogg").contains("same .wav format"));
+    }
+
+    #[test]
+    fn stages_only_a_complete_intro() -> anyhow::Result<()> {
+        let directory = tempfile::tempdir()?;
+        let source = directory.path().join("song_Intro.wav");
+        let staged = directory.path().join("staged");
+        let stage = || stage_intro(directory.path(), &staged, "wav", 44100);
+
+        assert!(stage().unwrap_err().to_string().contains("loop point"));
+        fs::write(&source, &WAV[..44])?;
+        assert!(stage().is_err());
+        assert!(!staged.exists());
+
+        fs::write(&source, WAV)?;
+        stage()?;
+        assert_eq!(fs::read(staged)?, WAV);
+        Ok(())
+    }
+
     #[test]
     fn renders_one_song_with_format_specific_options() {
         let options = AudioOptions::default();
@@ -232,12 +327,10 @@ mod tests {
         let directory = tempfile::tempdir().unwrap();
         let file = directory.path().join("song");
 
-        // One 16-bit mono sample at 44,100 Hz.
-        let wav = *b"RIFF&\0\0\0WAVEfmt \x10\0\0\0\x01\0\x01\0D\xac\0\0\x88X\x01\0\x02\0\x10\0data\x02\0\0\0\0\0";
-        fs::write(&file, wav).unwrap();
+        fs::write(&file, WAV).unwrap();
         check_audio(&file, "wav", 44100).unwrap();
 
-        fs::write(&file, &wav[..44]).unwrap();
+        fs::write(&file, &WAV[..44]).unwrap();
         assert!(check_audio(&file, "wav", 44100).is_err());
 
         // A Vorbis identification page with no end-of-stream page.

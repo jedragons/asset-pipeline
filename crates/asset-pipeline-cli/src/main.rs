@@ -82,8 +82,13 @@ enum FamiStudio {
         #[arg(long)]
         song: usize,
 
+        /// Full song, or the looping section when --intro is given.
         #[arg(long)]
         output: PathBuf,
+
+        /// Separate intro path in the same format. Requires a loop point after the start.
+        #[arg(long)]
+        intro: Option<PathBuf>,
 
         /// Sample rate in Hz.
         #[arg(long, default_value_t = 44100)]
@@ -97,7 +102,7 @@ enum FamiStudio {
         #[arg(long, value_parser = parse_channels)]
         channels: Option<u32>,
 
-        /// Number of plays, including the first pass.
+        /// Number of plays, including the first pass. A separate intro plays once.
         #[arg(long, default_value_t = 1)]
         loops: u32,
     },
@@ -212,6 +217,7 @@ fn main() -> anyhow::Result<()> {
             project,
             song,
             output,
+            intro,
             sample_rate,
             bitrate,
             channels,
@@ -223,7 +229,12 @@ fn main() -> anyhow::Result<()> {
                 channel_mask: channels,
                 loops,
             };
-            famistudio::export_song(&project, song, &output, &options)?
+            match intro {
+                Some(path) => {
+                    famistudio::export_song_with_intro(&project, song, &output, &path, &options)?
+                }
+                None => famistudio::export_song(&project, song, &output, &options)?,
+            }
         }
     };
 
@@ -303,6 +314,8 @@ mod tests {
             "0",
             "--output",
             "theme.ogg",
+            "--intro",
+            "intro.ogg",
             "--channels",
             "0x1f",
         ])
@@ -310,6 +323,7 @@ mod tests {
 
         let Command::FamiStudio(super::FamiStudio::Export {
             song,
+            intro,
             channels,
             sample_rate,
             bitrate,
@@ -320,6 +334,7 @@ mod tests {
             panic!("Expected famistudio export");
         };
         assert_eq!(song, 0);
+        assert_eq!(intro.as_deref(), Some(std::path::Path::new("intro.ogg")));
         assert_eq!(channels, Some(31));
         assert_eq!((sample_rate, bitrate, loops), (44100, None, 1));
     }
