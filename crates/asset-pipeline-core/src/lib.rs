@@ -5,6 +5,10 @@ use std::{
 
 use anyhow::{Context as _, bail};
 
+mod publication;
+
+pub use publication::publish;
+
 /// Files and warnings from a successful export, in processing order.
 #[derive(Debug, Default)]
 pub struct Report {

@@ -1,7 +1,7 @@
 use std::{fs, path::Path};
 
 use anyhow::Context as _;
-use asset_pipeline_core::{Report, validate_paths};
+use asset_pipeline_core::{Report, publish, validate_paths};
 
 use crate::svg::{read_square_svg, render_svgs_square, render_svgs_square_scaled};
 
@@ -44,39 +44,39 @@ pub fn export_android(
     let background = read_square_svg(background)?;
     let foreground = read_square_svg(foreground)?;
 
-    let (icon_sets, _) = outputs.as_chunks::<3>();
-
-    for ((density, scale), [background_png, foreground_png, legacy_png]) in
-        ANDROID_DENSITIES.iter().zip(icon_sets)
-    {
-        let directory = res_dir.join(format!("mipmap-{density}"));
-        fs::create_dir_all(&directory)
-            .with_context(|| format!("Creating directory {directory:?}"))?;
-
-        let adaptive_px = (ADAPTIVE_ICON_DP * scale).round() as u32;
-        render_svgs_square(adaptive_px, &[&background])?
-            .save_png(background_png)
-            .with_context(|| format!("Writing icon {background_png:?}"))?;
-        render_svgs_square_scaled(adaptive_px, &[(&foreground, SAFE_SCALE)])?
-            .save_png(foreground_png)
-            .with_context(|| format!("Writing icon {foreground_png:?}"))?;
-
-        let legacy_px = (LEGACY_ICON_DP * scale).round() as u32;
-        render_svgs_square(legacy_px, &[&background, &foreground])?
-            .save_png(legacy_png)
-            .with_context(|| format!("Writing icon {legacy_png:?}"))?;
-    }
-
-    fs::create_dir_all(&anydpi_dir)
-        .with_context(|| format!("Creating directory {anydpi_dir:?}"))?;
     let adaptive_icon_xml = r#"<?xml version="1.0" encoding="utf-8"?>
 <adaptive-icon xmlns:android="http://schemas.android.com/apk/res/android">
     <background android:drawable="@mipmap/ic_launcher_background"/>
     <foreground android:drawable="@mipmap/ic_launcher_foreground"/>
 </adaptive-icon>
 "#;
-    fs::write(&adaptive, adaptive_icon_xml).with_context(|| format!("Writing {adaptive:?}"))?;
-    fs::write(&round, adaptive_icon_xml).with_context(|| format!("Writing {round:?}"))?;
+
+    publish(&outputs, |staged| {
+        let (icons, _) = outputs.as_chunks::<3>();
+        let (staged_icons, staged_xml) = staged.as_chunks::<3>();
+
+        for (index, (_, scale)) in ANDROID_DENSITIES.iter().enumerate() {
+            let [background_path, foreground_path, legacy_path] = &icons[index];
+            let [background_png, foreground_png, legacy_png] = &staged_icons[index];
+            let adaptive_px = (ADAPTIVE_ICON_DP * scale).round() as u32;
+
+            render_svgs_square(adaptive_px, &[&background])?
+                .save_png(background_png)
+                .with_context(|| format!("Writing icon {background_path:?}"))?;
+            render_svgs_square_scaled(adaptive_px, &[(&foreground, SAFE_SCALE)])?
+                .save_png(foreground_png)
+                .with_context(|| format!("Writing icon {foreground_path:?}"))?;
+
+            let legacy_px = (LEGACY_ICON_DP * scale).round() as u32;
+            render_svgs_square(legacy_px, &[&background, &foreground])?
+                .save_png(legacy_png)
+                .with_context(|| format!("Writing icon {legacy_path:?}"))?;
+        }
+
+        fs::write(&staged_xml[0], adaptive_icon_xml)
+            .with_context(|| format!("Writing {adaptive:?}"))?;
+        fs::write(&staged_xml[1], adaptive_icon_xml).with_context(|| format!("Writing {round:?}"))
+    })?;
 
     Ok(Report {
         inputs,
@@ -102,12 +102,6 @@ pub fn export_ios(
     let background = read_square_svg(background)?;
     let foreground = read_square_svg(foreground)?;
 
-    fs::create_dir_all(app_icon_set)
-        .with_context(|| format!("Creating directory {app_icon_set:?}"))?;
-    render_svgs_square(IOS_ICON_PX, &[&background, &foreground])?
-        .save_png(&output_png)
-        .with_context(|| format!("Writing {output_png:?}"))?;
-
     let contents_json = r#"{
   "images" : [
     {
@@ -123,7 +117,14 @@ pub fn export_ios(
   }
 }
 "#;
-    fs::write(&output_json, contents_json).with_context(|| format!("Writing {output_json:?}"))?;
+
+    publish(&outputs, |staged| {
+        render_svgs_square(IOS_ICON_PX, &[&background, &foreground])?
+            .save_png(&staged[0])
+            .with_context(|| format!("Writing {output_png:?}"))?;
+
+        fs::write(&staged[1], contents_json).with_context(|| format!("Writing {output_json:?}"))
+    })?;
 
     Ok(Report {
         inputs,
