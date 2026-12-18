@@ -2,16 +2,23 @@
 resolver = "3"
 members = [
     "crates/asset-pipeline",
+    "crates/asset-pipeline-aseprite",
+    "crates/asset-pipeline-cli",
+    "crates/asset-pipeline-core",
+    "crates/asset-pipeline-icons",
 ]
 
 [workspace.package]
 version = "0.1.0"
 
 [workspace.dependencies]
+asset-pipeline = { path = "crates/asset-pipeline" }
+asset-pipeline-aseprite = { path = "crates/asset-pipeline-aseprite" }
+asset-pipeline-core = { path = "crates/asset-pipeline-core" }
+asset-pipeline-icons = { path = "crates/asset-pipeline-icons" }
 anyhow = "1.0.104"
 aseprite-io = "0.2.0"
 clap = "4.6.4"
-dirs = "6.0.0"
 resvg = "0.47.0"
 serde = "1.0.229"
 serde_json = "1.0.151"

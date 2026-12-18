@@ -1,0 +1,12 @@
+[package]
+name = "asset-pipeline-aseprite"
+edition = "2024"
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+aseprite-io = { workspace = true, features = ["tiny-skia"] }
+asset-pipeline-core.workspace = true
+resvg.workspace = true
+serde = { workspace = true, features = ["derive"] }
+serde_json.workspace = true
