@@ -1,4 +1,4 @@
-use std::path::PathBuf;
+use std::{ops::RangeInclusive, path::PathBuf};
 
 use asset_pipeline::{aseprite, blender, famistudio, glsl, icons};
 use clap::{Args, Parser, Subcommand};
@@ -47,12 +47,36 @@ enum Aseprite {
         #[arg(long, value_name = "NAME")]
         layer: Option<String>,
 
+        /// Inclusive zero-based frames within --tag, or the full timeline as one animation.
+        #[arg(long, value_name = "FROM,TO", value_parser = parse_frame_range)]
+        frame_range: Option<RangeInclusive<usize>>,
+
         #[arg(long)]
         png: PathBuf,
 
         #[arg(long)]
         json: PathBuf,
     },
+}
+
+fn parse_frame_range(value: &str) -> Result<RangeInclusive<usize>, &'static str> {
+    let error = "expected two zero-based frame numbers FROM,TO";
+    let (from, to) = value.split_once(',').ok_or(error)?;
+    if !from
+        .bytes()
+        .chain(to.bytes())
+        .all(|byte| byte.is_ascii_digit())
+    {
+        return Err(error);
+    }
+
+    let from = from.parse::<usize>().map_err(|_| error)?;
+    let to = to.parse::<usize>().map_err(|_| error)?;
+    if from > to {
+        return Err("FROM must not exceed TO");
+    }
+
+    Ok(from..=to)
 }
 
 #[derive(Debug, Subcommand)]
@@ -171,11 +195,16 @@ fn main() -> anyhow::Result<()> {
             json,
             tag,
             layer,
+            frame_range,
         }) => aseprite::export_atlas_with_options(
             &files,
             &png,
             &json,
-            &aseprite::AtlasOptions { tag, layer },
+            &aseprite::AtlasOptions {
+                tag,
+                layer,
+                frame_range,
+            },
         )?,
         Command::Blender(Blender::Glb {
             blend,
@@ -243,6 +272,16 @@ mod tests {
     use clap::{Parser, error::ErrorKind};
 
     use super::{Blender, Cli, Command};
+
+    #[test]
+    fn frame_range_requires_two_ordered_indices() {
+        assert_eq!(super::parse_frame_range("0,0"), Ok(0..=0));
+        assert_eq!(super::parse_frame_range("2,5"), Ok(2..=5));
+
+        for invalid in ["1", "1,", ",2", "-1,2", "2,1", "1,2,3", "a,b"] {
+            assert!(super::parse_frame_range(invalid).is_err());
+        }
+    }
 
     #[test]
     fn blender_glb_keeps_the_exact_object_name() {
