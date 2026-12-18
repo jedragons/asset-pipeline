@@ -5,8 +5,9 @@ use std::{
     path::{Path, PathBuf},
 };
 
-use anyhow::Context as _;
+use anyhow::{Context as _, bail};
 use aseprite::{AsepriteFile, Tag};
+use asset_pipeline_core::{Report, validate_paths};
 use resvg::{
     tiny_skia::{self, PixmapPaint},
     usvg::Transform,
@@ -19,97 +20,79 @@ struct Sprite {
     duration: u32,
 }
 
-#[derive(Debug, Clone)]
-pub struct Atlas {
-    pub meta: AtlasMeta,
-    pub image: tiny_skia::Pixmap,
-}
-
-impl Atlas {
-    pub fn from_files(files: &[PathBuf]) -> anyhow::Result<Atlas> {
-        let mut sprites = Vec::new();
-        let mut animations = BTreeMap::new();
-        read_sprites(files, &mut sprites, &mut animations).context("Reading sprites")?;
-        let (atlas_size, sprites, frames) = pack_atlas(sprites);
-
-        let mut image = tiny_skia::Pixmap::new(atlas_size, atlas_size).unwrap();
-
-        for sprite in &sprites {
-            let frame = &frames[&sprite.name];
-            image.draw_pixmap(
-                frame.x as i32,
-                frame.y as i32,
-                sprite.pixmap.as_ref(),
-                &PixmapPaint::default(),
-                Transform::default(),
-                None,
-            );
-        }
-
-        Ok(Atlas {
-            meta: AtlasMeta { animations, frames },
-            image,
-        })
+/// Pack the supplied files in one PNG atlas with JSON frame metadata.
+pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Result<Report> {
+    if files.is_empty() {
+        bail!("An atlas requires at least one Aseprite file");
     }
 
-    #[allow(unused)]
-    pub fn from_folder(path: impl AsRef<Path>) -> anyhow::Result<Atlas> {
-        let path = path.as_ref();
-        let files: Vec<PathBuf> = path
-            .read_dir()
-            .with_context(|| format!("Reading directory {path:?}"))?
-            .filter_map(|e| e.ok().map(|p| p.path()))
-            .collect();
-
-        Self::from_files(&files)
-    }
-
-    pub fn save(
-        &self,
-        json_path: impl AsRef<Path>,
-        png_path: impl AsRef<Path>,
-    ) -> anyhow::Result<()> {
-        let png_path = png_path.as_ref();
-        let json_path = json_path.as_ref();
-
-        self.image
-            .save_png(png_path)
-            .with_context(|| format!("Saving atlas PNG to {png_path:?}"))?;
-
-        let json = serde_json::to_string(&self.meta)
-            .with_context(|| "Serializing atlas JSON".to_string())?;
-        fs::write(json_path, json)
-            .with_context(|| format!("Saving atlas JSON to {json_path:?}"))?;
-
-        Ok(())
-    }
-}
-
-fn read_sprites(
-    paths: &[PathBuf],
-    sprites: &mut Vec<Sprite>,
-    animations: &mut BTreeMap<String, Vec<String>>,
-) -> Result<(), anyhow::Error> {
-    for path in paths {
+    for path in files {
         if path.extension() != Some(OsStr::new("ase"))
             && path.extension() != Some(OsStr::new("aseprite"))
         {
-            println!("WARNING: `{path:?}` is not aseprite file");
-            continue;
+            bail!("Expected an .ase or .aseprite file, got {path:?}");
         }
-
-        let file_name = path.file_stem().unwrap_or_default().to_string_lossy();
-
-        let file = fs::File::open(path).with_context(|| format!("Could not open `{path:?}`"))?;
-
-        let ase = AsepriteFile::from_reader(file)
-            .with_context(|| format!("`{path:?} is not valid aseprite file"))?;
-
-        ase_read_sprites(ase, &file_name, sprites, animations)
-            .with_context(|| format!("Rendering sprite {path:?}"))?;
     }
 
-    Ok(())
+    let outputs = vec![png.to_owned(), json.to_owned()];
+    validate_paths(files, &outputs)?;
+
+    let mut sprites = Vec::new();
+    let mut animations = BTreeMap::new();
+    let mut warnings = Vec::new();
+
+    for path in files {
+        let file_name = path.file_stem().unwrap_or_default().to_string_lossy();
+        let file = fs::File::open(path).with_context(|| format!("Opening sprite {path:?}"))?;
+        let ase = AsepriteFile::from_reader(file)
+            .with_context(|| format!("Parsing Aseprite file {path:?}"))?;
+
+        ase_read_sprites(
+            ase,
+            &file_name,
+            &mut sprites,
+            &mut animations,
+            &mut warnings,
+        )
+        .with_context(|| format!("Rendering sprite {path:?}"))?;
+    }
+
+    let (atlas_size, sprites, frames) = pack_atlas(sprites);
+    let mut image = tiny_skia::Pixmap::new(atlas_size, atlas_size).unwrap();
+
+    for sprite in &sprites {
+        let frame = &frames[&sprite.name];
+
+        image.draw_pixmap(
+            frame.x as i32,
+            frame.y as i32,
+            sprite.pixmap.as_ref(),
+            &PixmapPaint::default(),
+            Transform::default(),
+            None,
+        );
+    }
+
+    for output in &outputs {
+        if let Some(parent) = output.parent() {
+            fs::create_dir_all(parent)
+                .with_context(|| format!("Creating atlas output directory {parent:?}"))?;
+        }
+    }
+
+    image
+        .save_png(png)
+        .with_context(|| format!("Saving atlas PNG to {png:?}"))?;
+
+    let metadata = serde_json::to_string(&AtlasMeta { animations, frames })
+        .context("Serializing atlas JSON")?;
+    fs::write(json, metadata).with_context(|| format!("Saving atlas JSON to {json:?}"))?;
+
+    Ok(Report {
+        inputs: files.to_vec(),
+        outputs,
+        warnings,
+    })
 }
 
 fn ase_read_sprites(
@@ -117,11 +100,12 @@ fn ase_read_sprites(
     name: &str,
     sprites: &mut Vec<Sprite>,
     animations: &mut BTreeMap<String, Vec<String>>,
+    warnings: &mut Vec<String>,
 ) -> anyhow::Result<()> {
     if ase.tags().is_empty() {
         let mut animation = Vec::new();
         for (frame_index, frame) in ase.frames().iter().enumerate() {
-            let name = read_frame(&ase, name, sprites, frame_index, frame, None)?;
+            let name = read_frame(&ase, name, sprites, frame_index, frame, None, warnings)?;
             animation.push(name);
         }
 
@@ -132,7 +116,8 @@ fn ase_read_sprites(
             let mut animation = Vec::new();
             for frame_index in tag.from_frame..=tag.to_frame {
                 let frame = &ase.frames()[frame_index];
-                let name = read_frame(&ase, name, sprites, frame_index, frame, Some(tag))?;
+                let name =
+                    read_frame(&ase, name, sprites, frame_index, frame, Some(tag), warnings)?;
                 animation.push(name);
             }
             let animation_name = format!("{}-{}", name, tag.name.clone());
@@ -152,6 +137,7 @@ fn read_frame(
     frame_index: usize,
     frame: &aseprite::Frame,
     tag: Option<&Tag>,
+    warnings: &mut Vec<String>,
 ) -> Result<String, anyhow::Error> {
     let mut pixmap = tiny_skia::Pixmap::new(ase.width() as u32, ase.height() as u32).unwrap();
     for (layer_index, layer_meta) in ase.layers().iter().enumerate() {
@@ -169,10 +155,10 @@ fn read_frame(
                 ref pixels, x, y, ..
             } => (pixels, x, y),
             _ => {
-                println!(
-                    "WARNING: cel at layer {} and frame {} has unsupported kind",
+                warnings.push(format!(
+                    "{name}: cel at layer {} and frame {} has unsupported kind",
                     layer_meta.name, frame_index
-                );
+                ));
                 continue;
             }
         };
@@ -263,16 +249,36 @@ fn pack_atlas(mut sprites: Vec<Sprite>) -> (u32, Vec<Sprite>, BTreeMap<String, A
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct AtlasMeta {
+struct AtlasMeta {
     animations: BTreeMap<String, Vec<String>>,
     frames: BTreeMap<String, AtlasFrame>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
-pub struct AtlasFrame {
-    pub x: u32,
-    pub y: u32,
-    pub w: u32,
-    pub h: u32,
-    pub duration: u32,
+struct AtlasFrame {
+    x: u32,
+    y: u32,
+    w: u32,
+    h: u32,
+    duration: u32,
+}
+
+#[cfg(test)]
+mod tests {
+    use std::path::Path;
+
+    use super::export_atlas;
+
+    #[test]
+    fn validates_all_inputs_before_opening_files() {
+        let png = Path::new("atlas.png");
+        let json = Path::new("atlas.json");
+        let inputs = ["missing.ase".into(), "invalid.png".into()];
+
+        assert!(export_atlas(&[], png, json).is_err());
+
+        let error = export_atlas(&inputs, png, json).unwrap_err();
+
+        assert!(error.to_string().contains("invalid.png"));
+    }
 }

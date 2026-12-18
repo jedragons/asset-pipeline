@@ -1,0 +1,13 @@
+[package]
+name = "asset-pipeline-cli"
+edition = "2024"
+version.workspace = true
+
+[[bin]]
+name = "asset-pipeline"
+path = "src/main.rs"
+
+[dependencies]
+anyhow.workspace = true
+asset-pipeline.workspace = true
+clap = { workspace = true, features = ["derive"] }
