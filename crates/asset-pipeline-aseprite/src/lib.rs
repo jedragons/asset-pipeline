@@ -223,8 +223,18 @@ fn read_frame(
     // Older files may not store a valid layer opacity.
     let has_layer_opacity = ase.flags() & 1 != 0;
 
+    // Aseprite lists each group before its children. Only leaf layers have cels.
+    let mut group_visible = vec![false; ase.layers().len()];
+
     for (layer_index, layer_meta) in ase.layers().iter().enumerate() {
-        if layer_meta.kind == LayerKind::Normal && !layer_meta.visible {
+        let parent_visible = layer_meta.parent.is_none_or(|parent| group_visible[parent]);
+
+        if layer_meta.kind == LayerKind::Group {
+            group_visible[layer_index] = parent_visible && layer_meta.visible;
+            continue;
+        }
+
+        if !parent_visible || (layer_meta.kind == LayerKind::Normal && !layer_meta.visible) {
             continue;
         }
 
@@ -611,6 +621,60 @@ mod tests {
         assert_eq!(sprites.len(), 2);
         assert_eq!(warnings.len(), 2);
         assert!(warnings[1].contains("tilemap cel on layer tiles at frame 1"));
+        Ok(())
+    }
+
+    #[test]
+    fn hidden_groups_hide_nested_children_but_not_siblings() -> anyhow::Result<()> {
+        let mut ase = AsepriteFile::new(2, 1, ColorMode::Rgba);
+        let hidden = ase.add_group_with(
+            "hidden",
+            aseprite::LayerOptions {
+                visible: false,
+                ..Default::default()
+            },
+        );
+        let nested = ase.add_group_in("nested", hidden);
+        let child = ase.add_layer_in("child", nested);
+        let sibling = ase.add_layer("sibling");
+        let red = Pixels::new(vec![255, 0, 0, 255], 1, 1, ColorMode::Rgba)?;
+
+        ase.add_frame(100);
+        ase.set_cel(child, 0, red.clone(), 0, 0)?;
+        ase.set_cel(sibling, 0, red, 1, 0)?;
+
+        let (sprites, warnings) = render(ase)?;
+
+        assert!(warnings.is_empty());
+        assert_eq!(sprites[0].pixmap.data(), [0, 0, 0, 0, 255, 0, 0, 255]);
+        Ok(())
+    }
+
+    #[test]
+    fn grouped_layers_keep_draw_order_and_opacity() -> anyhow::Result<()> {
+        let mut ase = AsepriteFile::new(1, 1, ColorMode::Rgba);
+        let group = ase.add_group("visible");
+        let bottom = ase.add_layer_in("red", group);
+        let nested = ase.add_group_in("nested", group);
+        let top = ase.add_layer_in_with(
+            "blue",
+            nested,
+            aseprite::LayerOptions {
+                opacity: 128,
+                ..Default::default()
+            },
+        );
+        let red = Pixels::new(vec![255, 0, 0, 255], 1, 1, ColorMode::Rgba)?;
+        let blue = Pixels::new(vec![0, 0, 255, 255], 1, 1, ColorMode::Rgba)?;
+
+        ase.add_frame(100);
+        ase.set_cel(bottom, 0, red, 0, 0)?;
+        ase.set_cel(top, 0, blue, 0, 0)?;
+
+        let (sprites, warnings) = render(ase)?;
+
+        assert!(warnings.is_empty());
+        assert_eq!(sprites[0].pixmap.data(), [127, 0, 128, 255]);
         Ok(())
     }
 
