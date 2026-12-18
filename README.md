@@ -14,6 +14,27 @@ Baursak runs the cached task in `baursak/native/build.lua` before loading
 `baursak/native/assets.so`. The module uses the host's Lua 5.5 runtime.
 A separate Lua installation is only needed to run standalone scripts.
 
+### Blender GLB
+
+With `blender` on PATH, export one named mesh from the active scene of a
+self-contained project. Use the exact object name. The static mesh retains
+world rotation and scale, with its origin at zero in the Y-up GLB.
+
+```lua
+local assets = require("assets")
+local result = assets.blender.glb {
+    blend = "star-skiff.blend",
+    object = "Kestrel • 07",
+    output = "target/ship.glb",
+}
+print(result.outputs[1])
+```
+
+All three fields require UTF-8 strings. The result contains `inputs`, `outputs`
+and `warnings` arrays. Use `pcall(assets.blender.glb, options)` to catch errors.
+
+### Aseprite atlas
+
 ```lua
 local assets = require("assets")
 local result = assets.aseprite.atlas {
