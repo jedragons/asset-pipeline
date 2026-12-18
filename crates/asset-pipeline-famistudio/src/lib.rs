@@ -10,7 +10,7 @@ use serde::Serialize;
 
 mod audio;
 
-pub use audio::{AudioOptions, export_song};
+pub use audio::{AudioOptions, export_song, export_song_with_intro};
 
 /// Metadata in the order exported by FamiStudio.
 #[derive(Debug, Serialize)]
