@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use asset_pipeline::{aseprite, blender, famistudio, icons};
+use asset_pipeline::{aseprite, blender, famistudio, glsl, icons};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
@@ -26,6 +26,10 @@ enum Command {
     /// Generate launcher icons from two square SVGs.
     #[command(subcommand)]
     Icons(Icons),
+
+    /// Process GLSL shaders.
+    #[command(subcommand)]
+    Glsl(Glsl),
 }
 
 #[derive(Debug, Subcommand)]
@@ -116,6 +120,37 @@ enum Icons {
     Ios(IconPaths),
 }
 
+#[derive(Debug, Subcommand)]
+enum Glsl {
+    /// Resolve quoted includes and validate the resulting shader with glslangValidator.
+    Validate {
+        source: PathBuf,
+
+        #[arg(long, value_parser = shader_stage, value_name = "vertex|fragment")]
+        stage: glsl::ShaderStage,
+
+        /// Define NAME as 1 or supply NAME=VALUE. Repeat for more definitions.
+        #[arg(long = "define", value_name = "NAME[=VALUE]")]
+        defines: Vec<String>,
+
+        /// Write the validated GLSL here.
+        #[arg(long)]
+        output: PathBuf,
+
+        /// Write a Make-style dependency file for Baursak.
+        #[arg(long)]
+        depfile: Option<PathBuf>,
+    },
+}
+
+fn shader_stage(value: &str) -> Result<glsl::ShaderStage, String> {
+    match value {
+        "vertex" => Ok(glsl::ShaderStage::Vertex),
+        "fragment" => Ok(glsl::ShaderStage::Fragment),
+        _ => Err("expected vertex or fragment".into()),
+    }
+}
+
 #[derive(Debug, Args)]
 struct IconPaths {
     #[arg(long)]
@@ -147,6 +182,21 @@ fn main() -> anyhow::Result<()> {
             object,
             output,
         }) => blender::export_glb(&blend, &object, &output)?,
+        Command::Glsl(Glsl::Validate {
+            source,
+            stage,
+            defines,
+            output,
+            depfile,
+        }) => glsl::validate(
+            &source,
+            &output,
+            &glsl::ValidateOptions {
+                stage,
+                defines,
+                depfile,
+            },
+        )?,
         Command::Icons(Icons::Android(paths)) => {
             icons::export_android(&paths.background, &paths.foreground, &paths.output)?
         }
