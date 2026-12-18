@@ -22,11 +22,28 @@ struct Sprite {
     duration: u32,
 }
 
+/// Selection applied to every input in the atlas.
+#[derive(Debug, Default)]
+pub struct AtlasOptions {
+    /// Export only this exact, case-sensitive tag. Each input must contain it once.
+    pub tag: Option<String>,
+}
+
 /// Pack the supplied files in one PNG atlas with JSON frame metadata.
 ///
 /// Animation frames stay in source order. Tagged animations also have a
 /// `playback` entry with their direction and repeat count (0 means unspecified).
 pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Result<Report> {
+    export_atlas_with_options(files, png, json, &AtlasOptions::default())
+}
+
+/// Pack the selected animations using the same atlas format as [`export_atlas`].
+pub fn export_atlas_with_options(
+    files: &[PathBuf],
+    png: &Path,
+    json: &Path,
+    options: &AtlasOptions,
+) -> anyhow::Result<Report> {
     if files.is_empty() {
         bail!("An atlas requires at least one Aseprite file");
     }
@@ -54,6 +71,8 @@ pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Resul
         let ase = AsepriteFile::from_reader(file)
             .with_context(|| format!("Parsing Aseprite file {path:?}"))?;
 
+        let tags = selected_tags(ase.tags(), options.tag.as_deref(), path)?;
+
         let mut register = |key: String| -> anyhow::Result<()> {
             if let Some(first) = sources.get(&key) {
                 bail!("Duplicate animation key {key:?} in {first:?} and {path:?}");
@@ -63,10 +82,10 @@ pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Resul
             Ok(())
         };
 
-        if ase.tags().is_empty() {
+        if tags.is_empty() {
             register(file_name.to_string())?;
         } else {
-            for tag in ase.tags() {
+            for tag in tags {
                 let key = tagged_name(&file_name, tag);
                 register(key.clone())?;
 
@@ -85,7 +104,8 @@ pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Resul
         }
 
         ase_read_sprites(
-            ase,
+            &ase,
+            tags,
             &file_name,
             &mut sprites,
             &mut animations,
@@ -131,12 +151,34 @@ pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Resul
     })
 }
 
+fn selected_tags<'a>(
+    tags: &'a [Tag],
+    name: Option<&str>,
+    path: &Path,
+) -> anyhow::Result<&'a [Tag]> {
+    let Some(name) = name else {
+        return Ok(tags);
+    };
+
+    let mut matching = tags.iter().filter(|tag| tag.name == name);
+    let tag = matching
+        .next()
+        .with_context(|| format!("No tag named {name:?} in {path:?}"))?;
+
+    if matching.next().is_some() {
+        bail!("Multiple tags named {name:?} in {path:?}");
+    }
+
+    Ok(std::slice::from_ref(tag))
+}
+
 fn tagged_name(stem: &str, tag: &Tag) -> String {
     format!("{stem}-{}", tag.name)
 }
 
 fn ase_read_sprites(
-    ase: AsepriteFile,
+    ase: &AsepriteFile,
+    tags: &[Tag],
     name: &str,
     sprites: &mut Vec<Sprite>,
     animations: &mut BTreeMap<String, Vec<String>>,
@@ -151,21 +193,20 @@ fn ase_read_sprites(
         );
     }
 
-    if ase.tags().is_empty() {
+    if tags.is_empty() {
         let mut animation = Vec::new();
         for (frame_index, frame) in ase.frames().iter().enumerate() {
-            let name = read_frame(&ase, name, sprites, frame_index, frame, None, warnings)?;
+            let name = read_frame(ase, name, sprites, frame_index, frame, None, warnings)?;
             animation.push(name);
         }
 
         animations.insert(name.to_owned(), animation);
     } else {
-        for tag in ase.tags() {
+        for tag in tags {
             let mut animation = Vec::new();
             for frame_index in tag.from_frame..=tag.to_frame {
                 let frame = &ase.frames()[frame_index];
-                let name =
-                    read_frame(&ase, name, sprites, frame_index, frame, Some(tag), warnings)?;
+                let name = read_frame(ase, name, sprites, frame_index, frame, Some(tag), warnings)?;
                 animation.push(name);
             }
 
@@ -485,7 +526,8 @@ mod tests {
         let mut warnings = Vec::new();
 
         ase_read_sprites(
-            ase,
+            &ase,
+            ase.tags(),
             "demo",
             &mut sprites,
             &mut BTreeMap::new(),
