@@ -23,6 +23,9 @@ struct Sprite {
 }
 
 /// Pack the supplied files in one PNG atlas with JSON frame metadata.
+///
+/// Animation frames stay in source order. Tagged animations also have a
+/// `playback` entry with their direction and repeat count (0 means unspecified).
 pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Result<Report> {
     if files.is_empty() {
         bail!("An atlas requires at least one Aseprite file");
@@ -41,6 +44,7 @@ pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Resul
 
     let mut sprites = Vec::new();
     let mut animations = BTreeMap::new();
+    let mut playback = BTreeMap::new();
     let mut sources = BTreeMap::new();
     let mut warnings = Vec::new();
 
@@ -63,7 +67,20 @@ pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Resul
             register(file_name.to_string())?;
         } else {
             for tag in ase.tags() {
-                register(tagged_name(&file_name, tag))?;
+                let key = tagged_name(&file_name, tag);
+                register(key.clone())?;
+
+                let frame_count = ase.frames().len();
+                if tag.from_frame > tag.to_frame || tag.to_frame >= frame_count {
+                    bail!(
+                        "Invalid frame range {}..={} for tag {:?} in {path:?} ({frame_count} frames)",
+                        tag.from_frame,
+                        tag.to_frame,
+                        tag.name
+                    );
+                }
+
+                playback.insert(key, Playback::from(tag));
             }
         }
 
@@ -98,8 +115,12 @@ pub fn export_atlas(files: &[PathBuf], png: &Path, json: &Path) -> anyhow::Resul
             .save_png(&staged[0])
             .with_context(|| format!("Saving atlas PNG to {png:?}"))?;
 
-        let metadata = serde_json::to_string(&AtlasMeta { animations, frames })
-            .context("Serializing atlas JSON")?;
+        let metadata = serde_json::to_string(&AtlasMeta {
+            animations,
+            frames,
+            playback,
+        })
+        .context("Serializing atlas JSON")?;
         fs::write(&staged[1], metadata).with_context(|| format!("Saving atlas JSON to {json:?}"))
     })?;
 
@@ -414,6 +435,32 @@ fn pack_atlas(sprites: &mut [Sprite]) -> anyhow::Result<(u32, BTreeMap<String, A
 struct AtlasMeta {
     animations: BTreeMap<String, Vec<String>>,
     frames: BTreeMap<String, AtlasFrame>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    playback: BTreeMap<String, Playback>,
+}
+
+#[derive(Debug, Clone, Deserialize, Serialize)]
+struct Playback {
+    direction: String,
+    repeat: u16,
+}
+
+impl From<&Tag> for Playback {
+    fn from(tag: &Tag) -> Self {
+        use aseprite::LoopDirection;
+
+        let direction = match tag.direction {
+            LoopDirection::Reverse => "reverse",
+            LoopDirection::PingPong => "pingpong",
+            LoopDirection::PingPongReverse => "pingpong_reverse",
+            _ => "forward",
+        };
+
+        Self {
+            direction: direction.to_owned(),
+            repeat: tag.repeat,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
