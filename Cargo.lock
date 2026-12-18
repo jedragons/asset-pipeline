@@ -143,6 +143,7 @@ name = "asset-pipeline-famistudio"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "asset-pipeline-core",
  "serde",
  "tempfile",
 ]

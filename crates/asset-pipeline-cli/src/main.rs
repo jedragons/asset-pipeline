@@ -19,7 +19,7 @@ enum Command {
     #[command(subcommand)]
     Blender(Blender),
 
-    /// Inspect FamiStudio projects.
+    /// Inspect FamiStudio projects and export songs.
     #[command(name = "famistudio", subcommand)]
     FamiStudio(FamiStudio),
 
@@ -65,6 +65,42 @@ enum Blender {
 enum FamiStudio {
     /// Print project, song and instrument metadata as JSON.
     Inspect { project: PathBuf },
+
+    /// Render one song to a .wav or .ogg file.
+    Export {
+        project: PathBuf,
+
+        /// Zero-based index from famistudio inspect.
+        #[arg(long)]
+        song: usize,
+
+        #[arg(long)]
+        output: PathBuf,
+
+        /// Sample rate in Hz.
+        #[arg(long, default_value_t = 44100)]
+        sample_rate: u32,
+
+        /// Target OGG bitrate in kbps (default 192).
+        #[arg(long)]
+        bitrate: Option<u32>,
+
+        /// Hexadecimal source channel mask, for example 0xff.
+        #[arg(long, value_parser = parse_channels)]
+        channels: Option<u32>,
+
+        /// Number of plays, including the first pass.
+        #[arg(long, default_value_t = 1)]
+        loops: u32,
+    },
+}
+
+fn parse_channels(value: &str) -> Result<u32, std::num::ParseIntError> {
+    let mask = value
+        .strip_prefix("0x")
+        .or_else(|| value.strip_prefix("0X"))
+        .unwrap_or(value);
+    u32::from_str_radix(mask, 16)
 }
 
 #[derive(Debug, Subcommand)]
@@ -116,6 +152,23 @@ fn main() -> anyhow::Result<()> {
             let metadata = famistudio::inspect(&project)?;
             println!("{}", serde_json::to_string_pretty(&metadata)?);
             return Ok(());
+        }
+        Command::FamiStudio(FamiStudio::Export {
+            project,
+            song,
+            output,
+            sample_rate,
+            bitrate,
+            channels,
+            loops,
+        }) => {
+            let options = famistudio::AudioOptions {
+                sample_rate,
+                bitrate_kbps: bitrate,
+                channel_mask: channels,
+                loops,
+            };
+            famistudio::export_song(&project, song, &output, &options)?
         }
     };
 
@@ -182,6 +235,38 @@ mod tests {
             panic!("Expected famistudio inspect");
         };
         assert_eq!(project, std::path::Path::new("Demo Songs/Nice.fms"));
+    }
+
+    #[test]
+    fn famistudio_export_parses_hex_channels_and_defaults() {
+        let cli = Cli::try_parse_from([
+            "asset-pipeline",
+            "famistudio",
+            "export",
+            "game.fms",
+            "--song",
+            "0",
+            "--output",
+            "theme.ogg",
+            "--channels",
+            "0x1f",
+        ])
+        .unwrap();
+
+        let Command::FamiStudio(super::FamiStudio::Export {
+            song,
+            channels,
+            sample_rate,
+            bitrate,
+            loops,
+            ..
+        }) = cli.command
+        else {
+            panic!("Expected famistudio export");
+        };
+        assert_eq!(song, 0);
+        assert_eq!(channels, Some(31));
+        assert_eq!((sample_rate, bitrate, loops), (44100, None, 1));
     }
 
     #[test]
