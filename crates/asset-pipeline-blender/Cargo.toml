@@ -1,0 +1,12 @@
+[package]
+name = "asset-pipeline-blender"
+edition = "2024"
+version.workspace = true
+
+[dependencies]
+anyhow.workspace = true
+asset-pipeline-core.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+tempfile.workspace = true

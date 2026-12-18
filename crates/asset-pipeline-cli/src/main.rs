@@ -1,6 +1,6 @@
 use std::path::PathBuf;
 
-use asset_pipeline::{aseprite, icons};
+use asset_pipeline::{aseprite, blender, icons};
 use clap::{Args, Parser, Subcommand};
 
 #[derive(Debug, Parser)]
@@ -14,6 +14,10 @@ enum Command {
     /// Export Aseprite sprites.
     #[command(subcommand)]
     Aseprite(Aseprite),
+
+    /// Export Blender objects.
+    #[command(subcommand)]
+    Blender(Blender),
 
     /// Generate launcher icons from two square SVGs.
     #[command(subcommand)]
@@ -32,6 +36,20 @@ enum Aseprite {
 
         #[arg(long)]
         json: PathBuf,
+    },
+}
+
+#[derive(Debug, Subcommand)]
+enum Blender {
+    /// Export one named mesh from a self-contained Blender file as a static GLB.
+    Glb {
+        blend: PathBuf,
+
+        #[arg(long)]
+        object: String,
+
+        #[arg(long)]
+        output: PathBuf,
     },
 }
 
@@ -61,6 +79,11 @@ fn main() -> anyhow::Result<()> {
         Command::Aseprite(Aseprite::Atlas { files, png, json }) => {
             aseprite::export_atlas(&files, &png, &json)?
         }
+        Command::Blender(Blender::Glb {
+            blend,
+            object,
+            output,
+        }) => blender::export_glb(&blend, &object, &output)?,
         Command::Icons(Icons::Android(paths)) => {
             icons::export_android(&paths.background, &paths.foreground, &paths.output)?
         }
@@ -84,7 +107,28 @@ fn main() -> anyhow::Result<()> {
 mod tests {
     use clap::{Parser, error::ErrorKind};
 
-    use super::Cli;
+    use super::{Blender, Cli, Command};
+
+    #[test]
+    fn blender_glb_keeps_the_exact_object_name() {
+        let cli = Cli::try_parse_from([
+            "asset-pipeline",
+            "blender",
+            "glb",
+            "star-skiff.blend",
+            "--object",
+            "Kestrel • 07",
+            "--output",
+            "ship.glb",
+        ])
+        .unwrap();
+
+        let Command::Blender(Blender::Glb { object, .. }) = cli.command else {
+            panic!("Expected blender glb");
+        };
+
+        assert_eq!(object, "Kestrel • 07");
+    }
 
     #[test]
     fn missing_command_shows_help_and_fails() {
