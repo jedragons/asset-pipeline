@@ -11,6 +11,7 @@ fn assets(lua: &Lua) -> Result<Table> {
     let sprites = lua.create_table()?;
     sprites.set("atlas", lua.create_function(atlas)?)?;
     module.set("aseprite", sprites)?;
+    module.set("glsl", glsl::module(lua)?)?;
     Ok(module)
 }
 
@@ -45,6 +46,10 @@ fn atlas(lua: &Lua, mut args: MultiValue) -> Result<Table> {
         aseprite::export_atlas_with_options(&files, png.as_ref(), json.as_ref(), &selection)
             .map_err(|error| Error::runtime(format!("{error:#}")))?;
 
+    report_table(lua, report)
+}
+
+fn report_table(lua: &Lua, report: asset_pipeline::Report) -> Result<Table> {
     let result = lua.create_table()?;
     result.set("inputs", report.inputs)?;
     result.set("outputs", report.outputs)?;
@@ -78,3 +83,5 @@ fn input_files(value: Value) -> Result<Vec<PathBuf>> {
 
     Ok(files)
 }
+
+mod glsl;
